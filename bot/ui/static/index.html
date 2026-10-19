@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MetaTraider — мониторинг</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div id="banner" class="banner" hidden></div>
+
+  <header class="topbar">
+    <div class="topbar-row">
+      <div class="brand">
+        <span class="logo">MetaTraider</span>
+        <span id="mode" class="badge">—</span>
+        <span id="botStatus" class="pill">—</span>
+      </div>
+      <div class="controls" id="controls">
+        <span id="readonly" class="muted small" hidden>только чтение (UI_CONTROL_TOKEN не задан)</span>
+        <div id="controlBox" hidden>
+          <input id="token" type="password" placeholder="UI_CONTROL_TOKEN" autocomplete="off" aria-label="Токен управления">
+          <button id="pauseBtn" class="btn">Пауза</button>
+          <button id="killBtn" class="btn danger">Kill-switch</button>
+        </div>
+        <span id="ctlMsg" class="small"></span>
+      </div>
+    </div>
+    <div id="killInfo" class="kill-info" hidden></div>
+    <div class="stats">
+      <div class="stat"><span class="label">Время сервера</span><span id="serverTime" class="value mono">—</span></div>
+      <div class="stat"><span class="label">Equity</span><span id="equity" class="value mono">—</span></div>
+      <div class="stat"><span class="label">Баланс</span><span id="balance" class="value mono">—</span></div>
+      <div class="stat"><span class="label">P&amp;L дня: закрыто / плав.</span><span id="pnl" class="value mono">—</span></div>
+      <div class="stat wide">
+        <span class="label">Дневной убыток <span id="lossTxt" class="mono"></span></span>
+        <div class="bar"><div id="lossBar" class="bar-fill"></div></div>
+      </div>
+      <div class="stat wide">
+        <span class="label">Бюджет дня (убыток + риск открытых) <span id="budgetTxt" class="mono"></span></span>
+        <div class="bar"><div id="budgetBar" class="bar-fill"></div></div>
+      </div>
+      <div class="stat"><span class="label">Стопов подряд</span><span id="streak" class="value mono">—</span></div>
+      <div class="stat"><span class="label">Сделок сегодня</span><span id="tradesCount" class="value mono">—</span></div>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="card area-symbols">
+      <h2>Символы</h2>
+      <div class="table-wrap">
+        <table id="symbolsTable">
+          <thead><tr>
+            <th>Символ</th><th>Вкл.</th><th class="num">RSI</th><th>Зона</th><th class="num">Спред / лимит</th>
+            <th>Последний сигнал</th><th>Статус</th><th>Risk Engine</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card area-chart">
+      <div class="card-head">
+        <h2>График</h2>
+        <select id="chartSymbol" aria-label="Символ графика"></select>
+        <span id="chartInfo" class="muted small"></span>
+      </div>
+      <div id="candleChart" class="chart"></div>
+      <div class="rsi-label muted small">RSI(14) · зоны 20–30 и 70–80</div>
+      <div id="rsiChart" class="chart chart-rsi"></div>
+    </section>
+
+    <div class="area-side">
+    <section class="card">
+      <h2>Открытые позиции</h2>
+      <div class="table-wrap">
+        <table id="positionsTable">
+          <thead><tr>
+            <th>Символ</th><th>Напр.</th><th class="num">Лот</th><th class="num">Вход</th><th class="num">SL</th>
+            <th class="num">TP</th><th class="num">P&amp;L</th><th class="num">Риск $ до SL</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Сделки за сегодня</h2>
+      <div class="table-wrap">
+        <table id="tradesTable">
+          <thead><tr>
+            <th>Время (сервер)</th><th>Символ</th><th>Тип</th><th>Сторона</th><th class="num">Лот</th>
+            <th class="num">Цена</th><th>Причина</th><th class="num">Результат $</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+    </div>
+
+    <section class="card area-decisions">
+      <h2>Решения Risk Engine <span class="muted small">(последние 50)</span></h2>
+      <div class="table-wrap">
+        <table id="decisionsTable">
+          <thead><tr>
+            <th>Время</th><th>Символ</th><th>Сигнал</th><th>Проверки 0–11</th><th>Итог / причина</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="legend small muted">
+        <span class="chk pass"></span> пройдена
+        <span class="chk fail"></span> не пройдена
+        <span class="chk skip"></span> не выполнялась
+      </div>
+    </section>
+
+    <section class="card area-events">
+      <div class="card-head">
+        <h2>Журнал событий</h2>
+        <select id="levelFilter" aria-label="Уровень">
+          <option value="">все уровни</option>
+          <option value="WARNING">WARNING и выше</option>
+          <option value="ERROR">ERROR и выше</option>
+          <option value="CRITICAL">только CRITICAL</option>
+        </select>
+      </div>
+      <ul id="eventsList" class="events"></ul>
+    </section>
+  </main>
+
+  <footer class="footer muted small">
+    Данные обновляются каждые 2 с. Дашборд только читает файлы бота; ручного открытия сделок,
+    изменения параметров и операций со счётом здесь нет. Снятие kill-switch — только
+    <code>python -m bot.cli unlock --confirm</code>.
+    График: TradingView Lightweight Charts™.
+  </footer>
+
+  <script src="/static/vendor/lightweight-charts.standalone.production.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

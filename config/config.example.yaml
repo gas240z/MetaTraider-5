@@ -1,0 +1,102 @@
+# MetaTraider — пример конфигурации. Скопируйте в config/config.yaml.
+# Секреты (токены, пароли) здесь НЕ хранятся — только в переменных окружения (.env).
+# Все времена — ВРЕМЯ СЕРВЕРА брокера (сверьте смещение в логе при старте: event=startup_server_time).
+
+# ===== Режим =====
+mode: DEMO                 # BACKTEST | DEMO | LIVE
+live_enabled: false        # LIVE работает только при mode: LIVE И live_enabled: true
+account_currency: USD      # бот не стартует, если валюта счёта другая
+
+runtime:
+  magic: 20261019
+  loop_interval_sec: 1
+  state_file: state/state.json
+  log_file: logs/bot.jsonl
+  alert_repeat_min: 15     # одинаковый алерт по символу не чаще
+  entry_window_sec: 60     # вход только если с закрытия свечи прошло не больше N сек (вход «на открытии следующей»)
+
+# ===== Правила стратегии (общие для всех символов) =====
+strategy:
+  rsi_period: 14
+  rsi_price: close
+  rsi_buy_zone:  [20, 30]  # включительно
+  rsi_sell_zone: [70, 80]  # включительно
+  atr_period: 14
+  pinbar_wick_min_ratio: 0.66
+  rr: 5.0                  # TP = 5 × расстояние до SL
+  history_bars: 500        # сколько закрытых свечей брать для расчёта RSI/ATR
+
+# ===== Риск (общие лимиты на все символы) =====
+risk:
+  risk_usd: 10             # должен быть в [risk_usd_min, risk_usd_max]
+  risk_usd_min: 10
+  risk_usd_max: 20         # если min-лот даёт риск больше — ордер отклоняется
+  daily_loss_limit_usd: 40 # закрытые + плавающие, по дню сервера; и бюджет дня (худший случай)
+  max_open_positions: 2    # всего
+  max_positions_per_symbol: 1
+  max_trades_per_day: 6    # всего
+  margin_buffer_pct: 20
+  tick_max_age_sec: 30
+  order_retries: 2         # только requote / off quotes
+
+kill_switch:               # глобальный
+  connection_lost_sec: 60
+  max_consecutive_sl: 3
+  spread_multiplier: 3.0   # спред > 3× лимита в сессии -> символ без новых входов до след. дня (позиции не закрываются)
+
+correlation_groups:
+  us_indices:
+    symbols: [Nasdaq100, DJI]
+    max_positions: 1
+
+# ===== Значения по умолчанию для символов =====
+# Поля в пунктах (sl_buffer_points, max_spread_points, deviation_points)
+# здесь НЕ задаются: у каждого символа свой point.
+defaults:
+  timeframe: H1
+  session: "08:00-20:00"   # время сервера
+  atr_mult: 1.0
+  max_trades_per_day: 3
+
+# ===== Символы =====
+symbols:
+  EURUSD:
+    broker_symbol: EURUSD
+    enabled: true
+    sl_buffer_points: 20     # point 0.00001 -> 2 pips
+    max_spread_points: 20
+    deviation_points: 10
+
+  GBPUSD:
+    broker_symbol: GBPUSD
+    enabled: true
+    sl_buffer_points: 20
+    max_spread_points: 25
+    deviation_points: 10
+
+  USDJPY:
+    broker_symbol: USDJPY
+    enabled: false
+    sl_buffer_points: 20     # point 0.001 -> 0.020 = 2 pips
+    max_spread_points: 20
+    deviation_points: 10
+
+  # Индексы: значения ниже — для point = 0.01. У брокера point может быть 0.1 или 1 —
+  # сверьте с логом при старте (event=startup_symbol) и пересчитайте.
+  Nasdaq100:
+    broker_symbol: NAS100    # NAS100 / USTEC / US100
+    enabled: false
+    session: "16:30-22:45"
+    atr_mult: 1.0
+    sl_buffer_points: 300
+    max_spread_points: 250
+    deviation_points: 150
+
+  DJI:
+    broker_symbol: US30      # US30 / DJ30 / WS30
+    enabled: false
+    session: "16:30-22:45"
+    atr_mult: 1.0
+    sl_buffer_points: 500
+    max_spread_points: 400
+    deviation_points: 250
