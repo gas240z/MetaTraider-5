@@ -16,6 +16,8 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, TextIO
 
+from . import timefmt
+
 SECRET_ENV_VARS = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "UI_CONTROL_TOKEN", "MT5_PASSWORD")
 _SECRET_KEY_PARTS = ("token", "password", "secret", "chat_id")
 MASK = "***"
@@ -70,7 +72,11 @@ class JsonLogger:
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
 
     def log(self, type_: str, **fields: Any) -> Dict[str, Any]:
-        rec = {"ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "type": type_}
+        now = datetime.now(timezone.utc)
+        srv, pc = timefmt.pair_from_utc(now.timestamp())
+        # ts — UTC (машинное поле); server_time/pc_time — для человека, оба подписаны
+        rec = {"ts": now.isoformat(timespec="milliseconds"),
+               "server_time": srv, "pc_time": pc, "pc_label": timefmt.label(), "type": type_}
         rec.update(fields)
         rec = redact(_to_jsonable(rec))
         line = json.dumps(rec, ensure_ascii=False)

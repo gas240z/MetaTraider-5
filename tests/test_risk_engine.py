@@ -108,7 +108,7 @@ def test_paused_blocks(cfg, gw, st):
 
 
 def test_disabled_symbol_blocks(gw, st):
-    cfg = make_cfg()  # в примере USDJPY выключен
+    cfg = make_cfg(lambda r: r["symbols"]["USDJPY"].update(enabled=False))
     assert failed(run(cfg, gw, st, buy_signal(149.83, 150.02), symbol="USDJPY")) == "bot_state"
 
 
@@ -140,7 +140,8 @@ def test_terminal_session_failures(cfg, st, mutate, text):
 def test_outside_session(cfg, gw, st):
     gw.ticks["EURUSD"] = replace(gw.ticks["EURUSD"], time=SERVER_NOW + 11 * 3600)  # 21:00
     d = run(cfg, gw, st)
-    assert failed(d) == "terminal_session" and "вне сессии" in d.reason
+    assert failed(d) == "terminal_session" and "вне окна торговли" in d.reason
+    assert d.reason_code == "outside_window"
 
 
 def test_session_end_is_exclusive(cfg, gw, st):

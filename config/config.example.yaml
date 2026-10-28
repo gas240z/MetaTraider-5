@@ -1,6 +1,7 @@
-# MetaTraider — пример конфигурации. Скопируйте в config/config.yaml.
-# Секреты (токены, пароли) здесь НЕ хранятся — только в переменных окружения (.env).
-# Все времена — ВРЕМЯ СЕРВЕРА брокера (сверьте смещение в логе при старте: event=startup_server_time).
+# MetaTraider — пример конфигурации для Exness (демо Exness-MT5Trial15, символы с суффиксом m).
+# Скопируйте в config/config.yaml.
+# Секреты (токены, chat_id, UI_CONTROL_TOKEN) здесь НЕ хранятся — только в переменных окружения (.env).
+# Все окна торговли — ВРЕМЯ СЕРВЕРА брокера. Время ПК показывается в скобках (подпись pc_time_label).
 
 # ===== Режим =====
 mode: DEMO                 # BACKTEST | DEMO | LIVE
@@ -14,6 +15,8 @@ runtime:
   log_file: logs/bot.jsonl
   alert_repeat_min: 15     # одинаковый алерт по символу не чаще
   entry_window_sec: 60     # вход только если с закрытия свечи прошло не больше N сек (вход «на открытии следующей»)
+  pc_time_label: "Баку"    # подпись времени ПК в журнале, Telegram и логах
+  sessions_file: ""        # пусто = <папка данных терминала>\MQL5\Files\metatraider_sessions.json (скрипт MetaTraiderSessions)
 
 # ===== Правила стратегии (общие для всех символов) =====
 strategy:
@@ -25,12 +28,13 @@ strategy:
   pinbar_wick_min_ratio: 0.66
   rr: 5.0                  # TP = 5 × расстояние до SL
   history_bars: 500        # сколько закрытых свечей брать для расчёта RSI/ATR
+  atr_filter_enabled: false  # ВРЕМЕННО ВЫКЛ: true — фильтр «диапазон свечи >= atr_mult × ATR(14)» работает
 
 # ===== Риск (общие лимиты на все символы) =====
 risk:
   risk_usd: 10             # должен быть в [risk_usd_min, risk_usd_max]
   risk_usd_min: 10
-  risk_usd_max: 20         # если min-лот даёт риск больше — ордер отклоняется
+  risk_usd_max: 20         # если min-лот даёт риск больше — ордер отклоняется (min_lot_risk)
   daily_loss_limit_usd: 40 # закрытые + плавающие, по дню сервера; и бюджет дня (худший случай)
   max_open_positions: 2    # всего
   max_positions_per_symbol: 1
@@ -40,13 +44,16 @@ risk:
   order_retries: 2         # только requote / off quotes
 
 kill_switch:               # глобальный
-  connection_lost_sec: 60
+  connection_lost_sec: 60  # обрыв дольше — kill-switch, но ТОЛЬКО если есть открытые позиции бота
   max_consecutive_sl: 3
-  spread_multiplier: 3.0   # спред > 3× лимита в сессии -> символ без новых входов до след. дня (позиции не закрываются)
+  spread_multiplier: 3.0   # спред > 3× лимита при открытом рынке -> символ без новых входов до след. дня
 
 correlation_groups:
   us_indices:
-    symbols: [Nasdaq100, DJI]
+    symbols: [Nasdaq100, SP500, DJI]
+    max_positions: 1
+  metals:
+    symbols: [XAUUSD, XAGUSD]
     max_positions: 1
 
 # ===== Значения по умолчанию для символов =====
@@ -54,49 +61,70 @@ correlation_groups:
 # здесь НЕ задаются: у каждого символа свой point.
 defaults:
   timeframe: H1
-  session: "08:00-20:00"   # время сервера
+  session: "00:00-24:00"   # время сервера; реальные часы брокера — из скрипта/истории (см. check)
   atr_mult: 1.0
   max_trades_per_day: 3
 
 # ===== Символы =====
 symbols:
   EURUSD:
-    broker_symbol: EURUSD
+    broker_symbol: EURUSDm
     enabled: true
     sl_buffer_points: 20     # point 0.00001 -> 2 pips
     max_spread_points: 20
     deviation_points: 10
 
   GBPUSD:
-    broker_symbol: GBPUSD
+    broker_symbol: GBPUSDm
     enabled: true
     sl_buffer_points: 20
     max_spread_points: 25
     deviation_points: 10
 
   USDJPY:
-    broker_symbol: USDJPY
-    enabled: false
+    broker_symbol: USDJPYm
+    enabled: true
     sl_buffer_points: 20     # point 0.001 -> 0.020 = 2 pips
     max_spread_points: 20
     deviation_points: 10
 
-  # Индексы: значения ниже — для point = 0.01. У брокера point может быть 0.1 или 1 —
-  # сверьте с логом при старте (event=startup_symbol) и пересчитайте.
+  # Индексы и металлы: пункты ниже — ОЦЕНКА под digits брокера (сверьте в python -m bot.cli check).
   Nasdaq100:
-    broker_symbol: NAS100    # NAS100 / USTEC / US100
-    enabled: false
-    session: "16:30-22:45"
-    atr_mult: 1.0
-    sl_buffer_points: 300
-    max_spread_points: 250
-    deviation_points: 150
+    broker_symbol: USTECm    # digits 2 -> point 0.01
+    enabled: true
+    session: "01:00-24:00"
+    sl_buffer_points: 250    # оценка
+    max_spread_points: 350   # оценка
+    deviation_points: 150    # оценка
+
+  SP500:
+    broker_symbol: US500m    # digits 2 -> point 0.01
+    enabled: true
+    session: "01:00-24:00"
+    sl_buffer_points: 100    # оценка
+    max_spread_points: 130   # оценка
+    deviation_points: 60     # оценка
 
   DJI:
-    broker_symbol: US30      # US30 / DJ30 / WS30
-    enabled: false
-    session: "16:30-22:45"
-    atr_mult: 1.0
-    sl_buffer_points: 500
-    max_spread_points: 400
-    deviation_points: 250
+    broker_symbol: US30m     # digits 1 -> point 0.1
+    enabled: true
+    session: "01:00-24:00"
+    sl_buffer_points: 30     # оценка
+    max_spread_points: 40    # оценка
+    deviation_points: 20     # оценка
+
+  XAUUSD:
+    broker_symbol: XAUUSDm   # digits 3 -> point 0.001
+    enabled: true
+    session: "01:00-24:00"
+    sl_buffer_points: 500    # оценка
+    max_spread_points: 700   # оценка
+    deviation_points: 300    # оценка
+
+  XAGUSD:
+    broker_symbol: XAGUSDm   # digits 3 -> point 0.001
+    enabled: true
+    session: "01:00-24:00"
+    sl_buffer_points: 60     # оценка
+    max_spread_points: 80    # оценка
+    deviation_points: 40     # оценка

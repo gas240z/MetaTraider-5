@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MetaTraider — мониторинг</title>
+  <meta name="color-scheme" content="dark light">
+  <script src="/static/theme.js"></script>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -17,6 +19,7 @@
         <span id="botStatus" class="pill">—</span>
       </div>
       <div class="controls" id="controls">
+        <button id="themeBtn" class="btn" type="button">Светлая тема</button>
         <span id="readonly" class="muted small" hidden>только чтение (UI_CONTROL_TOKEN не задан)</span>
         <div id="controlBox" hidden>
           <input id="token" type="password" placeholder="UI_CONTROL_TOKEN" autocomplete="off" aria-label="Токен управления">
@@ -27,8 +30,9 @@
       </div>
     </div>
     <div id="killInfo" class="kill-info" hidden></div>
+    <div id="softPause" class="soft-info" hidden></div>
     <div class="stats">
-      <div class="stat"><span class="label">Время сервера</span><span id="serverTime" class="value mono">—</span></div>
+      <div class="stat wide"><span class="label">Время сервера (ПК в скобках) <span id="serverGmt" class="mono"></span></span><span id="serverTime" class="value mono">—</span></div>
       <div class="stat"><span class="label">Equity</span><span id="equity" class="value mono">—</span></div>
       <div class="stat"><span class="label">Баланс</span><span id="balance" class="value mono">—</span></div>
       <div class="stat"><span class="label">P&amp;L дня: закрыто / плав.</span><span id="pnl" class="value mono">—</span></div>
@@ -51,7 +55,8 @@
       <div class="table-wrap">
         <table id="symbolsTable">
           <thead><tr>
-            <th>Символ</th><th>Вкл.</th><th class="num">RSI</th><th>Зона</th><th class="num">Спред / лимит</th>
+            <th>Символ</th><th class="num">Bid</th><th class="num">Ask</th><th class="num">Дневн.</th>
+            <th>Вкл.</th><th class="num">RSI</th><th>Зона</th><th class="num">Спред / лимит</th>
             <th>Последний сигнал</th><th>Статус</th><th>Risk Engine</th>
           </tr></thead>
           <tbody></tbody>
@@ -89,7 +94,7 @@
       <div class="table-wrap">
         <table id="tradesTable">
           <thead><tr>
-            <th>Время (сервер)</th><th>Символ</th><th>Тип</th><th>Сторона</th><th class="num">Лот</th>
+            <th>Время</th><th>Символ</th><th>Тип</th><th>Сторона</th><th class="num">Лот</th>
             <th class="num">Цена</th><th>Причина</th><th class="num">Результат $</th>
           </tr></thead>
           <tbody></tbody>
@@ -103,7 +108,7 @@
       <div class="table-wrap">
         <table id="decisionsTable">
           <thead><tr>
-            <th>Время</th><th>Символ</th><th>Сигнал</th><th>Проверки 0–11</th><th>Итог / причина</th>
+            <th>Время записи</th><th>Символ</th><th>Сигнал</th><th>Проверки 0–11</th><th>Итог / причина</th>
           </tr></thead>
           <tbody></tbody>
         </table>
@@ -130,7 +135,8 @@
   </main>
 
   <footer class="footer muted small">
-    Данные обновляются каждые 2 с. Дашборд только читает файлы бота; ручного открытия сделок,
+    Котировки, статус и позиции обновляются каждую секунду, журнал и решения — каждые 3 с
+    (данные пишет бот; если он остановлен, котировки замирают). Дашборд только читает файлы бота; ручного открытия сделок,
     изменения параметров и операций со счётом здесь нет. Снятие kill-switch — только
     <code>python -m bot.cli unlock --confirm</code>.
     График: TradingView Lightweight Charts™.

@@ -196,17 +196,48 @@ class Executor:
                                                    "reason": decision.reason})
                     return result
                 continue
+            if r.retcode not in C.EXPLICIT_REJECT_RETCODES and r.retcode not in C.RETRYABLE_RETCODES:
+                # Ответ неясен (нет связи, таймаут, None): ордер мог исполниться у брокера.
+                return self._resolve_unclear(plan, r, result, sig)
             result.status = "broker_error"
             result.detail = f"брокер отклонил ордер: {r.retcode} {r.comment}"
-            self.log.log("event", level="ERROR", event="order_failed", symbol=plan.symbol,
-                         detail=result.detail, attempts=result.attempts)
+            closed = r.retcode == C.TRADE_RETCODE_MARKET_CLOSED
+            self.log.log("event", level="WARNING" if closed else "ERROR", event="order_failed",
+                         symbol=plan.symbol, detail=result.detail, attempts=result.attempts,
+                         code="market_closed" if closed else "broker_reject")
             self.notify("order_failed", {"symbol": plan.symbol, "retcode": r.retcode,
-                                         "comment": r.comment, "attempts": result.attempts})
+                                         "comment": r.comment, "attempts": result.attempts},
+                        **({"throttle_key": f"{plan.symbol}:order_failed:{r.retcode}"} if closed else {}))
             return result
+
+    def _resolve_unclear(self, plan: OrderPlan, r: BrokerResult, result: ExecutionResult,
+                         sig: SignalResult) -> ExecutionResult:
+        """Неясный ответ order_send: ищем позицию по ключу несколько раз, затем решаем."""
+        self.log.log("event", level="WARNING", event="order_unclear", symbol=plan.symbol,
+                     retcode=r.retcode, comment=r.comment, key=plan.key)
+        for i in range(self.reconcile_attempts):
+            pos = self._find_position(plan, r)
+            if pos is not None:
+                self.log.log("event", level="WARNING", event="order_unclear_found", symbol=plan.symbol,
+                             ticket=pos.ticket)
+                return self._reconcile(plan, r, result, sig)
+            if i < self.reconcile_attempts - 1:
+                self.sleep(self.reconcile_delay)
+        result.status = "unknown"
+        result.detail = (f"ответ брокера неясен ({r.retcode} {r.comment}); позиция с ключом {plan.key} "
+                         f"не найдена — проверьте терминал")
+        self.log.log("event", level="CRITICAL", event="order_unknown", symbol=plan.symbol, detail=result.detail)
+        self.notify("order_unknown", {"symbol": plan.symbol, "retcode": r.retcode, "comment": r.comment,
+                                      "reason": "позиция не найдена; повторного входа по этой свече не будет"})
+        return result
 
     # ------------------------------------------------------------ reconcile
     def _find_position(self, plan: OrderPlan, r: BrokerResult) -> Optional[PositionInfo]:
-        for p in self.gw.positions(self.cfg.runtime.magic):
+        try:
+            positions = self.gw.positions(self.cfg.runtime.magic)
+        except Exception:
+            return None
+        for p in positions:
             if (r.order and p.ticket == r.order) or p.comment == plan.key:
                 return p
         return None
@@ -231,23 +262,36 @@ class Executor:
             self.kill.trigger(f"расхождение позиции {plan.symbol}: {result.detail}")
             return result
 
+        partial = pos.volume < plan.volume - self._step(plan) / 2 - 1e-12
+        if partial:
+            # Частичное исполнение: объём меньше плана, SL/TP верные — риск только меньше.
+            self.log.log("event", level="WARNING", event="position_partial", symbol=plan.symbol,
+                         ticket=pos.ticket, volume=pos.volume, planned=plan.volume)
+            self.notify("position_partial", {"symbol": plan.symbol, "direction": plan.direction.value,
+                                             "volume": pos.volume, "reason": f"исполнено {pos.volume} из {plan.volume}",
+                                             "ticket": pos.ticket})
         self.state.record_trade(plan.symbol)
         s = self.state.sym(plan.symbol)
         s.last_signal_bar_time = sig.bar_time
         s.last_signal_dir = plan.direction.value
         self.store.save(self.state)
-        result.status = "opened"
+        result.status = "opened_partial" if partial else "opened"
         result.position = pos
         self.log.log("event", level="INFO", event="position_opened", symbol=plan.symbol,
                      ticket=pos.ticket, direction=plan.direction.value, volume=pos.volume,
                      price=pos.price_open, sl=pos.sl, tp=pos.tp, risk_usd=round(plan.risk_usd, 2),
                      rsi=sig.rsi)
+        actual_risk = plan.risk_usd * (pos.volume / plan.volume) if plan.volume else plan.risk_usd
         self.notify("position_opened", {
             "symbol": plan.symbol, "direction": plan.direction.value, "volume": pos.volume,
-            "price": pos.price_open, "sl": pos.sl, "tp": pos.tp, "rsi": sig.rsi,
-            "risk_usd": round(plan.risk_usd, 2), "ticket": pos.ticket,
+            "price": pos.price_open, "sl": pos.sl, "tp": pos.tp, "rsi": round(sig.rsi, 2) if sig.rsi else sig.rsi,
+            "risk_usd": round(actual_risk, 2), "ticket": pos.ticket,
         })
         return result
+
+    def _step(self, plan: OrderPlan) -> float:
+        spec = self.gw.symbol_spec(plan.symbol, plan.broker_symbol)
+        return spec.volume_step if spec else 0.0
 
     def _compare(self, plan: OrderPlan, pos: Optional[PositionInfo]) -> List[str]:
         if pos is None:
@@ -260,7 +304,7 @@ class Executor:
             problems.append(f"символ {pos.symbol} != {plan.broker_symbol}")
         if pos.direction is not plan.direction:
             problems.append(f"направление {pos.direction.value} != {plan.direction.value}")
-        if abs(pos.volume - plan.volume) > step / 2 + 1e-12:
+        if pos.volume > plan.volume + step / 2 + 1e-12 or pos.volume <= 0:
             problems.append(f"объём {pos.volume} != {plan.volume}")
         if pos.sl <= 0:
             problems.append("у позиции нет SL")

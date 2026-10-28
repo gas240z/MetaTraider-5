@@ -19,6 +19,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
+from . import timefmt
 from .logger import JsonLogger
 
 API_URL = "https://api.telegram.org/bot{token}/sendMessage"
@@ -43,6 +44,16 @@ EVENTS: Dict[str, Tuple[str, str]] = {
     "daily_summary": ("INFO", "ДНЕВНОЙ ИТОГ"),
     "telegram_test": ("INFO", "ТЕСТОВОЕ СООБЩЕНИЕ"),
     "ui_command": ("WARNING", "КОМАНДА ИЗ ДАШБОРДА"),
+    "bar_check": ("INFO", "ПРОВЕРКА СВЕЧИ"),
+    "order_unknown": ("CRITICAL", "СТАТУС ОРДЕРА НЕИЗВЕСТЕН"),
+    "position_partial": ("WARNING", "ЧАСТИЧНОЕ ИСПОЛНЕНИЕ"),
+    "connection_lost": ("WARNING", "НЕТ СВЯЗИ С СЕРВЕРОМ"),
+    "connection_restored": ("INFO", "СВЯЗЬ ВОССТАНОВЛЕНА"),
+    "gmt_offset_changed": ("WARNING", "СМЕНИЛОСЬ ВРЕМЯ СЕРВЕРА"),
+    "state_restored": ("WARNING", "СОСТОЯНИЕ ВОССТАНОВЛЕНО"),
+    "offline_trades": ("WARNING", "СДЕЛКИ, ЗАКРЫТЫЕ ПОКА БОТ НЕ РАБОТАЛ"),
+    "netting_account": ("WARNING", "НЕТТИНГ-СЧЁТ"),
+    "sessions_info": ("WARNING", "РАСПИСАНИЕ СЕССИЙ БРОКЕРА"),
 }
 
 HTTP_HINTS = {401: "неверный TELEGRAM_BOT_TOKEN", 400: "проверьте TELEGRAM_CHAT_ID",
@@ -64,15 +75,16 @@ def _fmt(v: Any) -> str:
     return str(v)
 
 
-def format_message(event: str, payload: Dict[str, Any], mode: str) -> str:
+def format_message(event: str, payload: Dict[str, Any], mode: str, when: Optional[str] = None) -> str:
+    """Заголовок, затем «время: <сервер> (<ПК>)», затем поля «ключ: значение»."""
     level, title = EVENTS.get(event, ("INFO", event.upper()))
     head = f"[{mode}] {title}"
     if "symbol" in payload and "direction" in payload:
         head += f" · {payload['symbol']} {payload['direction']}"
     elif "symbol" in payload:
         head += f" · {payload['symbol']}"
-    lines = [head]
-    keys = [k for k in FIELD_ORDER if k in payload] + sorted(k for k in payload if k not in FIELD_ORDER)
+    lines = [head, f"время: {when if when is not None else timefmt.both_from_utc()}"]
+    keys = [k for k in FIELD_ORDER if k in payload] + [k for k in payload if k not in FIELD_ORDER]
     for k in keys:
         if k in ("symbol",) or (k == "direction" and "symbol" in payload):
             continue
@@ -141,7 +153,8 @@ class TelegramNotifier:
         return self._q.unfinished_tasks == 0
 
     # ------------------------------------------------------------ API
-    def notify(self, event: str, payload: Dict[str, Any], throttle_key: Optional[str] = None) -> None:
+    def notify(self, event: str, payload: Dict[str, Any], throttle_key: Optional[str] = None,
+               telegram: bool = True) -> None:
         """Никогда не бросает исключений и не блокирует торговый цикл."""
         try:
             level = EVENTS.get(event, ("INFO", ""))[0]
@@ -153,8 +166,9 @@ class TelegramNotifier:
                     self.suppressed += 1
                     return
                 self._last_sent[throttle_key] = now
-            self.log.log("alert", level=level, event=event, text=text, payload=payload)
-            if not self.enabled:
+            self.log.log("alert", level=level, event=event, text=text, payload=payload,
+                         telegram=telegram and self.enabled)
+            if not telegram or not self.enabled:   # telegram=False — только журнал событий
                 return
             try:
                 self._q.put_nowait(text)

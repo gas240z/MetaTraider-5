@@ -18,7 +18,9 @@ from bot.symbols import StartupError, startup_checks
 def test_example_config_loads():
     cfg = make_cfg()
     assert cfg.mode == "DEMO" and cfg.live_enabled is False
-    assert sorted(cfg.enabled_symbols()) == ["EURUSD", "GBPUSD"]
+    assert sorted(cfg.enabled_symbols()) == ["EURUSD", "GBPUSD", "USDJPY"]
+    assert cfg.strategy.atr_filter_enabled is False
+    assert cfg.signal_params("EURUSD", 1e-5).atr_filter is False
     assert "SP500" not in cfg.symbols
     sp = cfg.symbols["Nasdaq100"]
     assert sp.broker_symbol == "NAS100" and sp.session.text == "16:30-22:45"
@@ -91,6 +93,15 @@ def test_config_validation(mutate, text):
 def test_config_root_must_be_mapping():
     with pytest.raises(ConfigError):
         parse_config([1, 2])
+
+
+def test_atr_filter_flag_default_and_validation():
+    raw = raw_example()
+    raw["strategy"].pop("atr_filter_enabled")
+    assert parse_config(raw).strategy.atr_filter_enabled is True        # нет ключа -> ATR включён
+    _bad(lambda r: r["strategy"].update(atr_filter_enabled="no"), "atr_filter_enabled")
+    on = make_cfg(lambda r: r["strategy"].update(atr_filter_enabled=True))
+    assert on.signal_params("EURUSD", 1e-5).atr_filter is True
 
 
 def test_live_with_flag_ok():
@@ -188,7 +199,7 @@ def test_startup_ok_logs_specs_and_server_time(log):
     cfg = make_cfg()
     gw = FakeGateway()
     specs = startup_checks(gw, cfg, log, utc_now=lambda: SERVER_NOW - 3 * 3600 - 1)
-    assert sorted(specs) == ["EURUSD", "GBPUSD"]
+    assert sorted(specs) == ["EURUSD", "GBPUSD", "USDJPY"]
     recs = read_log(log.path)
     st = [r for r in recs if r["type"] == "startup_server_time"][0]
     assert st["gmt_offset_minutes"] == 180 and st["gmt_offset"] == "GMT+03:00"

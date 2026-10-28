@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -37,6 +38,10 @@ class GlobalState:
     kill_switch: KillSwitchState = field(default_factory=KillSwitchState)
     last_command_id: Optional[str] = None
     last_deal_ticket: int = 0
+    last_deal_time: int = 0                    # время сервера последней обработанной сделки
+    cursor_initialized: bool = False           # курсор сделок выставлен при первом запуске
+    gmt_offset_min: Optional[int] = None       # последнее известное смещение сервера от GMT
+    last_summary_day: Optional[str] = None     # за какой день уже отправлен дневной итог
 
 
 @dataclass
@@ -110,15 +115,76 @@ class BotState:
         return cls(version=int(d.get("version", 1)), global_=gs, symbols=syms)
 
 
+class StateCorrupted(RuntimeError):
+    pass
+
+
+def _parse(text: str) -> BotState:
+    data = json.loads(text)
+    if not isinstance(data, dict) or not isinstance(data.get("global", {}), dict) \
+            or not isinstance(data.get("symbols", {}), dict):
+        raise ValueError("неверная структура state")
+    return BotState.from_dict(data)
+
+
 class StateStore:
+    """state.json + копия state.json.bak (пишется после каждого успешного сохранения).
+
+    Загрузка:
+    - state.json цел — используется он;
+    - state.json повреждён или удалён, а .bak цел — восстановление из .bak
+      (повреждённый файл переименовывается в state.json.broken-<время>);
+    - state.json повреждён и .bak нет/повреждён — StateCorrupted с понятной инструкцией;
+    - нет ни одного файла — чистое состояние (счётчики сделок бот берёт из истории терминала).
+    """
+
     def __init__(self, path: str):
         self.path = path
+        self.bak_path = path + ".bak"
+        self.load_note = ""          # "" | "restored_from_bak" | "fresh"
+
+    @staticmethod
+    def _read(path: str) -> BotState:
+        with open(path, "r", encoding="utf-8") as f:
+            return _parse(f.read())
 
     def load(self) -> BotState:
-        if not os.path.exists(self.path):
-            return BotState()
-        with open(self.path, "r", encoding="utf-8") as f:
-            return BotState.from_dict(json.load(f))
+        self.load_note = ""
+        main_error: Optional[str] = None
+        if os.path.exists(self.path):
+            try:
+                return self._read(self.path)
+            except (OSError, ValueError, TypeError, KeyError) as e:
+                main_error = f"{type(e).__name__}: {e}"
+        if os.path.exists(self.bak_path):
+            try:
+                state = self._read(self.bak_path)
+            except (OSError, ValueError, TypeError, KeyError):
+                state = None
+            if state is not None:
+                if main_error is not None:
+                    stamp = time.strftime("%Y%m%d-%H%M%S")
+                    try:
+                        os.replace(self.path, f"{self.path}.broken-{stamp}")
+                    except OSError:
+                        pass
+                self.load_note = "restored_from_bak"
+                self.load_error = main_error or "state.json не найден"
+                return state
+        if main_error is not None:
+            raise StateCorrupted(
+                f"Файл состояния {self.path} повреждён ({main_error}), а копии {self.bak_path} нет "
+                f"или она тоже повреждена. Бот не запущен, чтобы не потерять блокировки и счётчики. "
+                f"Что сделать: переименуйте {self.path} (например, в state.json.old) и запустите бота "
+                f"снова — он начнёт с чистого состояния, а сделки за день возьмёт из истории терминала. "
+                f"Если перед этим срабатывал kill-switch, сначала проверьте позиции в терминале.")
+        self.load_note = "fresh"
+        return BotState()
 
     def save(self, state: BotState) -> None:
-        atomic_write_json(self.path, state.to_dict(), fsync=True, indent=2, prefix=".state-")
+        data = state.to_dict()
+        atomic_write_json(self.path, data, fsync=True, indent=2, prefix=".state-")
+        try:
+            atomic_write_json(self.bak_path, data, indent=2, prefix=".state-bak-")
+        except OSError:
+            pass   # копия не критична; основной файл уже сохранён

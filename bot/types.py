@@ -50,6 +50,7 @@ class SignalParams:
     atr_period: int = 14
     wick_min_ratio: float = 0.66
     atr_mult: float = 1.0
+    atr_filter: bool = True      # False — ATR не считается и не участвует в решении
 
 
 @dataclass(frozen=True)
@@ -160,6 +161,8 @@ class AccountInfo:
     trade_allowed: bool
     trade_expert: bool
     trade_mode: int           # 0 demo, 1 contest, 2 real
+    margin_mode: int = 2      # 0 неттинг, 1 биржевой, 2 хеджинг
+    server: str = ""
 
 
 @dataclass(frozen=True)
@@ -214,6 +217,7 @@ class SizingResult:
     loss_per_lot: float = 0.0
     method: str = ""          # "tick_value" | "order_calc_profit"
     reason: str = ""
+    code: str = ""            # машинный код отказа: min_lot_risk, ...
 
 
 @dataclass(frozen=True)
@@ -228,10 +232,22 @@ class MarketSnapshot:
     positions: Tuple[PositionInfo, ...]       # все позиции бота (по magic), все символы
     realized_pnl_today: float                 # закрытые сделки бота за день сервера
     terminal_keys: Tuple[str, ...] = ()       # ключи из comment позиций и сделок бота за день
+    # входы бота за день по истории терминала: (broker_symbol, направление, время сервера)
+    entries_today: Tuple[Tuple[str, str, int], ...] = ()
+    market_open: Optional[bool] = None        # по расписанию брокера; None — расписание неизвестно
+    market_note: str = ""
+    cycle_now: Optional[int] = None           # одно время сервера на весь цикл
+    soft_pause: str = ""                      # причина мягкой паузы (например, после обрыва связи)
 
     @property
     def server_now(self) -> Optional[int]:
+        if self.cycle_now is not None:
+            return self.cycle_now
         return tick_server_now(self.tick)
+
+    def trades_today(self, broker_symbol: Optional[str] = None) -> int:
+        """Сколько входов бот сделал за день сервера (по истории терминала)."""
+        return sum(1 for s, _, _ in self.entries_today if broker_symbol is None or s == broker_symbol)
 
     @property
     def floating_pnl(self) -> float:
@@ -245,6 +261,7 @@ class CheckResult:
     detail: str = ""
     values: Dict[str, Any] = field(default_factory=dict)
     skipped: bool = False     # проверка не выполнялась, т.к. раньше была неудача
+    code: str = ""            # машинный код отказа (market_closed, spread, min_lot_risk, ...)
 
     @property
     def status(self) -> str:
@@ -295,6 +312,7 @@ class RiskDecision:
     plan: Optional[OrderPlan] = None
     sizing: Optional[SizingResult] = None
     actions: Tuple[str, ...] = ()              # BLOCK_DAY_LOSS и т.п. — применяет вызывающий
+    reason_code: str = ""                      # код отказа для отчётов (report)
 
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)

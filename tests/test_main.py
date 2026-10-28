@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from builders import eurusd_buy_series, eurusd_flat_series
-from fakes import BAR_TIME, SERVER_NOW, FakeGateway, deal, make_cfg, position
+from fakes import BAR_TIME, SERVER_NOW, UTC_NOW, FakeGateway, deal, make_cfg, position
 from bot import mt5const as C
 from bot.logger import JsonLogger
 from bot.main import (EXIT_KILL_SWITCH, EXIT_OK, Bot, BotBlocked, check_python, read_heartbeat,
@@ -18,9 +18,12 @@ from bot.types import BrokerResult, TickInfo
 class RecNotifier:
     def __init__(self):
         self.events = []
+        self.local = []
 
-    def notify(self, event, payload, throttle_key=None):
+    def notify(self, event, payload, throttle_key=None, telegram=True):
         self.events.append((event, payload, throttle_key))
+        if not telegram:
+            self.local.append(event)
 
     def names(self):
         return [e for e, _, _ in self.events]
@@ -41,7 +44,8 @@ class Env:
         self.n = RecNotifier()
         self.t = [0.0]
         self.bot = Bot(self.cfg, self.gw, self.store, self.log, self.n, sleep=lambda s: None,
-                       clock=lambda: self.t[0], executor_sleep=lambda s: None)
+                       clock=lambda: self.t[0], executor_sleep=lambda s: None,
+                       utc_clock=lambda: UTC_NOW + self.t[0])
 
     def records(self, type_=None):
         try:
@@ -154,11 +158,11 @@ def test_daily_loss_block_notified_once(env):
 # ---------------------------------------------------------------- isolation per symbol
 
 def test_symbol_without_data_does_not_stop_others(env):
-    # GBPUSD без свечей, EURUSD торгуется
+    # GBPUSD и USDJPY без свечей, EURUSD торгуется
     env.bot.run_cycle()
     assert len(env.orders()) == 1
     issues = [(p, k) for e, p, k in env.n.events if e == "symbol_issue"]
-    assert {p["symbol"] for p, _ in issues} == {"GBPUSD"}
+    assert {p["symbol"] for p, _ in issues} == {"GBPUSD", "USDJPY"}
     assert all(k for _, k in issues)       # с ключом троттлинга
 
 
@@ -205,7 +209,7 @@ def test_daily_summary_on_day_change(env):
     env.bot.state.global_.last_deal_ticket = 302
     env.bot.run_cycle()
     p = [p for e, p, _ in env.n.events if e == "daily_summary"][0]
-    assert p["day"] == "2026-10-18" and p["opened"] == 1 and p["closed"] == 1 and p["wins"] == 1
+    assert p["day"] == "2026-10-18 (сервер)" and p["opened"] == 1 and p["closed"] == 1 and p["wins"] == 1
     assert p["profit"] == 49.0 and p["by_symbol"] == {"EURUSD": 49.0}
     assert env.bot.state.global_.day == "2026-10-19"
 
@@ -235,7 +239,7 @@ def test_short_disconnect_skips_cycle(env):
 
 
 def test_position_mismatch_halts(env):
-    env.gw.position_tweak = lambda p: replace(p, volume=0.01)
+    env.gw.position_tweak = lambda p: replace(p, volume=0.05)     # больше плана
     env.bot.run_cycle()
     assert env.bot.kill.active and "position_mismatch" in env.n.names()
     assert env.bot.run_cycle() is False
@@ -287,3 +291,46 @@ def test_heartbeat_roundtrip(tmp_path):
 
 def test_check_python_ok():
     check_python()
+
+
+
+# ---------------------------------------------------------------- подробный журнал проверок
+
+def test_bar_check_journal_signal_detail(env):
+    env.bot.run_cycle()
+    p = [p for e, p, _ in env.n.events if e == "bar_check" and p["symbol"] == "EURUSD"][0]
+    assert "bar_check" in env.n.local                     # только журнал, не Telegram
+    assert p["результат"] == "СИГНАЛ BUY" and p["причина"] == "все условия BUY выполнены"
+    assert p["RSI(14)"].startswith("23.64 — в зоне BUY 20–30")
+    assert " сервер (ПК " in p["свеча"] and p["OHLC"].startswith("O 1.07990")
+    assert p["нижняя тень"].startswith("97% (для BUY нужно ≥ 66%: да")
+    assert p["бычий pinbar"] == "да" and p["медвежий pinbar"] == "нет"
+    assert p["ATR-фильтр"] == "выключен"
+
+
+def test_bar_check_journal_no_signal_and_atr_on(tmp_path):
+    e = Env(tmp_path, mutate=lambda r: r["strategy"].update(atr_filter_enabled=True))
+    e.gw.candles["EURUSD"] = eurusd_flat_series(BAR_TIME)
+    e.bot.start()
+    e.bot.run_cycle()
+    p = [p for ev, p, _ in e.n.events if ev == "bar_check" and p["symbol"] == "EURUSD"][0]
+    assert p["результат"] == "сигнала нет" and "RSI вне зон" in p["причина"]
+    assert "вне зон (20–30 / 70–80)" in p["RSI(14)"]
+    assert p["ATR-фильтр"].startswith("ATR(14)") and "размах ≥ 1×ATR" in p["ATR-фильтр"]
+
+
+def test_bar_check_journal_skipped_bar(env):
+    for k in list(env.gw.ticks):
+        env.gw.ticks[k] = replace(env.gw.ticks[k], time=SERVER_NOW + 120)
+    env.bot.run_cycle()
+    p = [p for e, p, _ in env.n.events if e == "bar_check" and p["symbol"] == "EURUSD"][0]
+    assert p["результат"] == "пропущена" and "закрылась" in p["причина"]
+
+
+def test_bar_check_payload_insufficient_data():
+    from bot.main import bar_check_payload
+    from bot.signal_engine import evaluate
+    from builders import params
+    r = evaluate(eurusd_flat_series(BAR_TIME)[:3], params())
+    p = bar_check_payload("EURUSD", r, params(), 5)
+    assert p["причина"] == "мало истории для расчёта" and "детали" in p

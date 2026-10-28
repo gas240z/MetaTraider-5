@@ -65,6 +65,8 @@ class RuntimeCfg:
     log_file: str
     alert_repeat_min: int
     entry_window_sec: float
+    pc_time_label: str = "ПК"          # подпись времени ПК в логах/Telegram/дашборде
+    sessions_file: str = ""            # путь к файлу сессий скрипта; "" — папка данных терминала
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,7 @@ class StrategyCfg:
     pinbar_wick_min_ratio: float
     rr: float
     history_bars: int
+    atr_filter_enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -149,6 +152,7 @@ class Config:
             atr_period=s.atr_period,
             wick_min_ratio=s.pinbar_wick_min_ratio,
             atr_mult=self.symbols[symbol].atr_mult,
+            atr_filter=s.atr_filter_enabled,
         )
 
 
@@ -216,8 +220,12 @@ def parse_config(raw: Mapping[str, Any]) -> Config:
         raise ConfigError("mode: LIVE требует live_enabled: true")
     currency = str(raw.get("account_currency", "USD")).upper()
 
-    r = _section(raw, "runtime", ("magic", "loop_interval_sec", "state_file", "log_file", "alert_repeat_min",
-                                  "entry_window_sec"))
+    runtime_raw = raw.get("runtime")
+    if isinstance(runtime_raw, Mapping):
+        runtime_raw = {"pc_time_label": "ПК", "sessions_file": "", **runtime_raw}
+    r = _section({"runtime": runtime_raw}, "runtime",
+                 ("magic", "loop_interval_sec", "state_file", "log_file", "alert_repeat_min",
+                  "entry_window_sec", "pc_time_label", "sessions_file"))
     runtime = RuntimeCfg(
         magic=_num(r["magic"], "runtime.magic", gt=0, integer=True),
         loop_interval_sec=_num(r["loop_interval_sec"], "runtime.loop_interval_sec", gt=0),
@@ -225,10 +233,18 @@ def parse_config(raw: Mapping[str, Any]) -> Config:
         log_file=str(r["log_file"]),
         alert_repeat_min=_num(r["alert_repeat_min"], "runtime.alert_repeat_min", ge=0, integer=True),
         entry_window_sec=_num(r["entry_window_sec"], "runtime.entry_window_sec", gt=0),
+        pc_time_label=str(r["pc_time_label"] or "ПК").strip()[:20] or "ПК",
+        sessions_file=str(r["sessions_file"] or ""),
     )
 
-    s = _section(raw, "strategy", ("rsi_period", "rsi_price", "rsi_buy_zone", "rsi_sell_zone",
-                                   "atr_period", "pinbar_wick_min_ratio", "rr", "history_bars"))
+    strategy_raw = raw.get("strategy")
+    if isinstance(strategy_raw, Mapping) and "atr_filter_enabled" not in strategy_raw:
+        strategy_raw = {**strategy_raw, "atr_filter_enabled": True}   # по умолчанию ATR включён
+    s = _section({"strategy": strategy_raw}, "strategy",
+                 ("rsi_period", "rsi_price", "rsi_buy_zone", "rsi_sell_zone", "atr_period",
+                  "pinbar_wick_min_ratio", "rr", "history_bars", "atr_filter_enabled"))
+    if not isinstance(s["atr_filter_enabled"], bool):
+        raise ConfigError("strategy.atr_filter_enabled: ожидается true/false")
     if str(s["rsi_price"]).lower() != "close":
         raise ConfigError("strategy.rsi_price: поддерживается только close")
     strategy = StrategyCfg(
@@ -240,6 +256,7 @@ def parse_config(raw: Mapping[str, Any]) -> Config:
         pinbar_wick_min_ratio=_num(s["pinbar_wick_min_ratio"], "strategy.pinbar_wick_min_ratio", gt=0),
         rr=_num(s["rr"], "strategy.rr", gt=0),
         history_bars=_num(s["history_bars"], "strategy.history_bars", gt=0, integer=True),
+        atr_filter_enabled=s["atr_filter_enabled"],
     )
     if strategy.pinbar_wick_min_ratio >= 1:
         raise ConfigError("strategy.pinbar_wick_min_ratio: должно быть < 1")

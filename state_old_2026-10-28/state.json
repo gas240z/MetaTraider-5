@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "global": {
+    "day": "2026-10-26",
+    "trades_today": 0,
+    "consecutive_sl": 0,
+    "daily_loss_blocked_day": null,
+    "paused": false,
+    "kill_switch": {
+      "active": false,
+      "reason": "",
+      "at": null,
+      "positions_closed": false
+    },
+    "last_command_id": "5b17225314dd45d385859e91d6731744",
+    "last_deal_ticket": 0
+  },
+  "symbols": {
+    "EURUSD": {
+      "last_processed_bar_time": 1792972800,
+      "last_signal_bar_time": null,
+      "last_signal_dir": null,
+      "trades_today": 0,
+      "spread_blocked_day": null,
+      "idempotency_keys": []
+    },
+    "GBPUSD": {
+      "last_processed_bar_time": 1792972800,
+      "last_signal_bar_time": null,
+      "last_signal_dir": null,
+      "trades_today": 0,
+      "spread_blocked_day": null,
+      "idempotency_keys": []
+    },
+    "USDJPY": {
+      "last_processed_bar_time": 1792972800,
+      "last_signal_bar_time": null,
+      "last_signal_dir": null,
+      "trades_today": 0,
+      "spread_blocked_day": null,
+      "idempotency_keys": []
+    }
+  }
+}

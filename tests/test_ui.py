@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from builders import eurusd_buy_series
-from fakes import BAR_TIME, SERVER_NOW, FakeGateway, deal, make_cfg
+from fakes import BAR_TIME, SERVER_NOW, UTC_NOW, FakeGateway, deal, make_cfg
 from bot import mt5const as C
 from bot.control import control_path, read_command, write_command
 from bot.logger import JsonLogger
@@ -58,7 +58,7 @@ def test_status(env):
     assert s["bot_status"] == "running" and s["stale"] is False
     assert s["mode"] == "DEMO" and s["live_enabled"] is False
     assert s["account"]["equity"] == 1000.0 and s["account"]["type"] == "DEMO"
-    assert s["server_time"] == SERVER_NOW
+    assert s["server_time"] == SERVER_NOW + 1          # время тика + его возраст
     d = s["day"]
     assert d["limit"] == 40.0 and d["open_risk"] == pytest.approx(9.9) and d["budget_used"] == pytest.approx(9.9)
     assert s["trades_today"] == 1 and s["consecutive_sl"] == 0 and s["max_consecutive_sl"] == 3
@@ -74,7 +74,8 @@ def test_symbols(env):
     assert e["last_signal"]["direction"] == "BUY" and e["last_signal"]["bar_time"] == BAR_TIME
     assert e["last_risk"]["approved"] is True and e["last_risk"]["execution"] == "opened"
     assert syms["GBPUSD"]["status"] == "no_data"
-    assert syms["USDJPY"]["status"] == "disabled" and syms["USDJPY"]["enabled"] is False
+    assert syms["USDJPY"]["status"] == "no_data" and syms["USDJPY"]["enabled"] is True
+    assert syms["DJI"]["status"] == "disabled" and syms["DJI"]["enabled"] is False
 
 
 def test_symbol_spread_block_status(env):
@@ -383,3 +384,59 @@ def test_decisions_legacy_checks_format():
 def test_ui_host_constant():
     from bot.ui.__main__ import HOST
     assert HOST == "127.0.0.1"
+
+
+def test_market_closed_status_and_pc_time_fields(env):
+    from bot.sessions import BrokerSessions, SymbolSchedule
+    env.bot.sessions = BrokerSessions(symbols={"EURUSD": SymbolSchedule("EURUSD", {1: [(0, 1440)]}, "script")})
+    env.bot.utc_clock = lambda: UTC_NOW                  # смещение сервера определяется -> server_time в логе
+    env.bot.run_cycle()
+    env.bot.write_snapshot(now=time.time())
+    c = env.client()
+    syms = {s["symbol"]: s for s in c.get("/api/symbols").json()["symbols"]}
+    assert syms["EURUSD"]["status"] == "market_closed"
+    s = c.get("/api/status").json()
+    assert s["pc_time_label"] == "ПК" and isinstance(s["pc_offset_minutes"], int) and s["soft_pause"] == ""
+    env.notifier.notify("error", {"reason": "проверка времени"})
+    ev = c.get("/api/events").json()["events"][0]
+    assert ev["event"] == "error" and ev["server_time"] and ev["pc_time"] and ev["pc_label"] == "ПК"
+    dec = c.get("/api/decisions").json()["decisions"][0]
+    assert "server_time" in dec and "reason_code" in dec
+
+
+def test_theme_script_served_and_no_inline_script(env):
+    c = env.client()
+    html = c.get("/").text
+    assert '<script src="/static/theme.js"></script>' in html and "<script>" not in html
+    assert c.get("/static/theme.js").status_code == 200
+    css = c.get("/static/style.css").text
+    assert ':root[data-theme="light"]' in css and "prefers-color-scheme: light" in css
+
+
+def test_live_quotes_and_forming_candle_in_symbols(env):
+    from bot.types import Candle
+    env.gw.forming["EURUSD"] = Candle(BAR_TIME + 3600, 1.08000, 1.08030, 1.07990, 1.08010)
+    env.gw.day_change["EURUSD"] = 0.07
+    env.bot.write_snapshot()
+    syms = {s["symbol"]: s for s in env.client().get("/api/symbols").json()["symbols"]}
+    q = syms["EURUSD"]["quote"]
+    assert (q["bid"], q["ask"], q["digits"], q["change_pct"]) == (1.08, 1.0801, 5, 0.07)
+    assert syms["EURUSD"]["forming"] == {"time": BAR_TIME + 3600, "open": 1.08, "high": 1.0803,
+                                         "low": 1.0799, "close": 1.0801}
+    assert syms["GBPUSD"]["quote"]["change_pct"] is None and syms["GBPUSD"]["forming"] is None
+    assert syms["Nasdaq100"].get("quote") is None                     # выключенный символ — без котировок
+
+
+def test_live_quote_failure_does_not_affect_trading_or_snapshot(tmp_path):
+    e = UIEnv(tmp_path)
+    e.gw.raise_on_live = True
+    e.bot.start()
+    assert e.bot.run_cycle() is True and len(e.orders()) == 1
+    assert e.bot.write_snapshot() is True
+    syms = {s["symbol"]: s for s in e.client().get("/api/symbols").json()["symbols"]}
+    assert syms["EURUSD"]["quote"] is None and not e.bot.kill.active
+
+
+def test_dashboard_has_quote_columns(env):
+    html = env.client().get("/").text
+    assert "<th class=\"num\">Bid</th>" in html and "Дневн." in html

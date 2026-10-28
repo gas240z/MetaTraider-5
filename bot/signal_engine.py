@@ -181,6 +181,8 @@ def is_new_bar(bar_time: int, last_processed_bar_time: Optional[int]) -> bool:
 
 
 def min_bars(params: SignalParams) -> int:
+    if not params.atr_filter:
+        return params.rsi_period + 1
     return max(params.rsi_period, params.atr_period) + 1
 
 
@@ -213,21 +215,30 @@ def evaluate(candles: Sequence[Candle], params: SignalParams) -> SignalResult:
 
     last = candles[-1]
     rsi_value = rsi([c.close for c in candles], params.rsi_period)
-    atr_value = atr_pts(candles, params.point, params.atr_period)
-    assert rsi_value is not None and atr_value is not None  # гарантировано min_bars
+    assert rsi_value is not None  # гарантировано min_bars
     pin = classify_pinbar(last, params.point, params.wick_min_ratio)
-    range_ok = (not pin.zero_range) and Fraction(pin.range_pts) >= _exact(params.atr_mult) * atr_value
+    if params.atr_filter:
+        atr_value = atr_pts(candles, params.point, params.atr_period)
+        assert atr_value is not None  # гарантировано min_bars
+        range_ok: Optional[bool] = (not pin.zero_range) and \
+            Fraction(pin.range_pts) >= _exact(params.atr_mult) * atr_value
+        extra = {"atr_filter": True, "atr_pts": float(atr_value), "atr_mult": params.atr_mult}
+    else:
+        # ATR-фильтр выключен в конфиге: ATR не считается и не влияет на сигнал
+        atr_value = None
+        range_ok = None
+        extra = {"atr_filter": False}
     zone = rsi_zone(rsi_value, params)
 
     common = dict(
         bar_time=last.time,
         rsi=rsi_value,
         rsi_zone=zone.value if zone else None,
-        atr=float(atr_value) * params.point,
+        atr=None if atr_value is None else float(atr_value) * params.point,
         range_ok=range_ok,
         candle=last,
         pinbar=pin,
-        extra={"atr_pts": float(atr_value), "atr_mult": params.atr_mult},
+        extra=extra,
     )
 
     def none(reason: SignalReason, detail: str) -> SignalResult:
@@ -253,7 +264,7 @@ def evaluate(candles: Sequence[Candle], params: SignalParams) -> SignalResult:
                 f"тело в нижней трети={pin.bear_body_ok}",
             )
 
-    if not range_ok:
+    if params.atr_filter and not range_ok:
         return none(
             SignalReason.RANGE_BELOW_ATR,
             f"диапазон {pin.range_pts} п. < {params.atr_mult} × ATR {float(atr_value):.1f} п.",

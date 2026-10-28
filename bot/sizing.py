@@ -55,10 +55,10 @@ def size_position(spec: SymbolSpec, direction: Signal, entry: float, sl: float,
                   calc_profit: CalcProfit) -> SizingResult:
     loss, method, err = loss_per_lot(spec, direction, entry, sl, account_currency, calc_profit)
     if loss is None:
-        return SizingResult(False, method=method, reason=err)
+        return SizingResult(False, method=method, reason=err, code="sizing")
     if spec.volume_step <= 0 or spec.volume_min <= 0 or spec.volume_max < spec.volume_min:
         return SizingResult(False, loss_per_lot=loss, method=method,
-                            reason="volume_min/step/max символа некорректны")
+                            reason="volume_min/step/max символа некорректны", code="sizing")
 
     raw = risk_usd / loss
     volume = floor_to_step(raw, spec.volume_step)
@@ -69,7 +69,8 @@ def size_position(spec: SymbolSpec, direction: Signal, entry: float, sl: float,
         if risk_at_min > risk_usd_max + 1e-9:
             return SizingResult(
                 False, volume=spec.volume_min, risk_usd=risk_at_min, loss_per_lot=loss, method=method,
-                reason=f"min лот {spec.volume_min} даёт риск {risk_at_min:.2f} > {risk_usd_max:.2f}",
+                reason=f"min_lot_risk: min лот {spec.volume_min} даёт риск {risk_at_min:.2f} > {risk_usd_max:.2f}",
+                code="min_lot_risk",
             )
         volume = spec.volume_min
     risk = loss * volume

@@ -34,6 +34,11 @@ class Gateway(Protocol):
     def order_check(self, request: Dict[str, Any]) -> BrokerResult: ...
     def order_send(self, request: Dict[str, Any]) -> BrokerResult: ...
     def last_error(self) -> str: ...
+    def terminal_data_path(self) -> Optional[str]: ...
+    def m1_bar_times(self, broker_symbol: str, count: int) -> List[int]: ...
+    # только для дашборда (в торговых решениях не используются)
+    def forming_candle(self, broker_symbol: str, timeframe: str) -> Optional[Candle]: ...
+    def price_change_pct(self, broker_symbol: str, bid: float) -> Optional[float]: ...
 
 
 def order_type(direction: Signal) -> int:
@@ -61,6 +66,8 @@ def gmt_offset_minutes(tick_server_ts: int, utc_now: float, max_tick_age_sec: fl
     diff = tick_server_ts - utc_now
     rounded = int(round(diff / 1800.0)) * 30
     if abs(diff - rounded * 60) > max_tick_age_sec:
+        return None
+    if not -12 * 60 <= rounded <= 14 * 60:      # реальные часовые пояса: от GMT-12 до GMT+14
         return None
     return rounded
 
@@ -107,7 +114,41 @@ class MT5Gateway:  # pragma: no cover - требует Windows и термина
             return None
         return AccountInfo(int(a.login), str(a.currency), float(a.balance), float(a.equity),
                            float(a.margin_free), bool(a.trade_allowed), bool(a.trade_expert),
-                           int(a.trade_mode))
+                           int(a.trade_mode), int(getattr(a, "margin_mode", C.ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)),
+                           str(getattr(a, "server", "")))
+
+    def terminal_data_path(self) -> Optional[str]:
+        ti = self.mt5.terminal_info()
+        return None if ti is None else str(ti.data_path)
+
+    def m1_bar_times(self, broker_symbol: str, count: int) -> List[int]:
+        """Время открытия M1-баров (время сервера) — для расписания сессий по истории."""
+        rates = self.mt5.copy_rates_from_pos(broker_symbol, self.mt5.TIMEFRAME_M1, 0, int(count))
+        if rates is None:
+            return []
+        return [int(r["time"]) for r in rates]
+
+    def forming_candle(self, broker_symbol: str, timeframe: str) -> Optional[Candle]:
+        """Текущая НЕзакрытая свеча (индекс 0) — только для графика в дашборде."""
+        tf = getattr(self.mt5, f"TIMEFRAME_{timeframe}")
+        rates = self.mt5.copy_rates_from_pos(broker_symbol, tf, 0, 1)
+        if rates is None or len(rates) == 0:
+            return None
+        r = rates[-1]
+        return Candle(int(r["time"]), float(r["open"]), float(r["high"]), float(r["low"]), float(r["close"]))
+
+    def price_change_pct(self, broker_symbol: str, bid: float) -> Optional[float]:
+        """Изменение за день в %, как колонка «Дневн.» в MT5 (SYMBOL_PRICE_CHANGE).
+
+        Если терминал это поле не отдаёт — от закрытия прошлой дневной свечи."""
+        s = self.mt5.symbol_info(broker_symbol)
+        v = getattr(s, "price_change", None) if s is not None else None
+        if v is not None:
+            return float(v)
+        d1 = self.closed_candles(broker_symbol, "D1", 1)
+        if not d1 or d1[-1].close == 0:
+            return None
+        return (bid - d1[-1].close) / d1[-1].close * 100.0
 
     def symbol_spec(self, name: str, broker_symbol: str) -> Optional[SymbolSpec]:
         s = self.mt5.symbol_info(broker_symbol)

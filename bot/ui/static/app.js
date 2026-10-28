@@ -1,14 +1,18 @@
 /* MetaTraider dashboard — обычный JS, без фреймворков. Данные только из API этого же сервера. */
 "use strict";
 
-const REFRESH_MS = 2000;
+const REFRESH_FAST_MS = 1000;   // статус, котировки, позиции (из snapshot.json — дёшево)
+const REFRESH_SLOW_MS = 3000;   // сделки, решения, журнал (чтение лога)
 const CHECKS = ["bot_state", "terminal_session", "data_fresh", "spread", "limits", "daily_loss",
   "sizing", "daily_budget", "stops", "margin", "order_check", "idempotency"];
 const STATUS_TEXT = {
-  running: "работает", paused: "пауза", kill_switch: "KILL-SWITCH",
+  running: "работает", paused: "пауза", soft_pause: "мягкая пауза (связь)", kill_switch: "KILL-SWITCH",
   not_responding: "бот не отвечает", no_data: "нет данных от бота",
 };
-const SYMBOL_STATUS = { active: "активен", spread_blocked: "блок по спреду до завтра", no_data: "нет данных", disabled: "выключен" };
+const SYMBOL_STATUS = {
+  active: "активен", spread_blocked: "блок по спреду до завтра", no_data: "нет данных",
+  disabled: "выключен", market_closed: "рынок закрыт",
+};
 
 const ui = {
   selected: null,
@@ -16,6 +20,9 @@ const ui = {
   level: "",
   lastStatus: null,
   charts: null,
+  quotes: {},        // прошлые bid/ask и направление последнего изменения — для подсветки
+  closedTime: {},    // время последней закрытой свечи на графике
+  forming: {},       // текущая незакрытая свеча по символу
 };
 
 // ---------------------------------------------------------------- helpers
@@ -46,11 +53,27 @@ function serverTime(epoch, withDate = true) {
   const iso = new Date(epoch * 1000).toISOString();
   return withDate ? iso.slice(0, 16).replace("T", " ") : iso.slice(11, 16);
 }
-// время записи в логе — настоящее UTC, показываем в местном времени браузера
-function localTime(iso) {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return d.toLocaleTimeString("ru-RU", { hour12: false });
+function pcLabel() { return (ui.lastStatus && ui.lastStatus.pc_time_label) || "ПК"; }
+// время сервера (epoch MT5) -> «2026-10-28 15:00 сервер (Баку 16:00)»
+function srvPc(epoch, withDate = true) {
+  if (!epoch) return "—";
+  const s = ui.lastStatus || {};
+  let pc = "?";
+  if (s.gmt_offset_minutes !== null && s.gmt_offset_minutes !== undefined &&
+      s.pc_offset_minutes !== null && s.pc_offset_minutes !== undefined) {
+    pc = serverTime(epoch + (s.pc_offset_minutes - s.gmt_offset_minutes) * 60, false);
+  }
+  return `${serverTime(epoch, withDate)} сервер (${pcLabel()} ${pc})`;
+}
+// время записи лога: поля server_time / pc_time пишет сам бот; для старых записей — время браузера
+function recTime(r) {
+  if (r && r.server_time) {
+    const pc = r.pc_time ? r.pc_time.slice(11, 19) : "?";
+    return el("span", null, `${r.server_time.slice(11, 19)} сервер`,
+      el("span", { class: "muted small sub" }, `${r.pc_label || pcLabel()} ${pc}`));
+  }
+  if (!r || !r.ts) return "—";
+  return new Date(r.ts).toLocaleTimeString("ru-RU", { hour12: false });
 }
 function gmt(off) {
   if (off === null || off === undefined) return "GMT ?";
@@ -106,6 +129,8 @@ function renderStatus(s) {
   } else if (s.bot_status === "no_data") {
     banner("Нет данных от бота: snapshot.json ещё не создан. Запустите бота.");
   } else banner(null);
+  $("softPause").hidden = !s.soft_pause;
+  $("softPause").textContent = s.soft_pause ? `Новые входы приостановлены: ${s.soft_pause}` : "";
 
   const ki = $("killInfo");
   if (s.kill_switch && s.kill_switch.active) {
@@ -115,7 +140,8 @@ function renderStatus(s) {
       "Снять: python -m bot.cli unlock --confirm";
   } else ki.hidden = true;
 
-  $("serverTime").textContent = s.server_time ? `${serverTime(s.server_time)} (${gmt(s.gmt_offset_minutes)})` : "—";
+  $("serverTime").textContent = s.server_time ? srvPc(s.server_time) : "—";
+  $("serverGmt").textContent = s.server_time ? `сервер ${gmt(s.gmt_offset_minutes)} · ${pcLabel()} ${gmt(s.pc_offset_minutes)}` : "";
   const a = s.account || {};
   $("equity").textContent = a.equity !== undefined ? `${fmt(a.equity)} ${a.currency || ""}` : "—";
   $("balance").textContent = a.balance !== undefined ? `${fmt(a.balance)} ${a.currency || ""}` : "—";
@@ -189,31 +215,67 @@ $("killBtn").addEventListener("click", () => {
 });
 $("token").value = storage.get("mt_token") || "";
 
+// ---------------------------------------------------------------- quotes
+// Подсветка как в «Обзоре рынка» MT5: рост — зелёный, падение — красный; цвет держится до следующего изменения.
+function quoteCell(sym, side, value, digits) {
+  if (value === null || value === undefined) return el("td", { class: "num muted" }, "—");
+  const prev = ui.quotes[sym] || {};
+  const last = prev[side];
+  let dir = prev[side + "Dir"] || "";
+  let flash = "";
+  if (last !== undefined && value !== last) { dir = value > last ? "up" : "down"; flash = " flash"; }
+  prev[side] = value; prev[side + "Dir"] = dir;
+  ui.quotes[sym] = prev;
+  return el("td", { class: `num quote ${dir}${flash}` }, Number(value).toFixed(digits));
+}
+function changeCell(v) {
+  if (v === null || v === undefined) return el("td", { class: "num muted" }, "—");
+  return el("td", { class: "num " + (v > 0 ? "ok-text" : v < 0 ? "bad-text" : "") }, `${v > 0 ? "+" : ""}${fmt(v)}%`);
+}
+
 // ---------------------------------------------------------------- tables
 function renderSymbols(list) {
   const rows = list.map((s) => {
+    const q = s.quote || {};
+    if (s.forming) ui.forming[s.symbol] = s.forming; else delete ui.forming[s.symbol];
     const sig = s.last_signal;
     const risk = s.last_risk;
     let riskCell = "—";
     if (risk) {
       riskCell = risk.approved
         ? el("span", { class: "ok-text" }, `одобрено${risk.execution ? " · " + risk.execution : ""}`)
-        : el("span", { class: "bad-text", title: risk.reason || "" }, `отказ: ${risk.failed_check}`);
+        : el("span", { class: "bad-text", title: risk.reason || "" }, `отказ: ${risk.reason_code || risk.failed_check}`);
     }
     const spreadBad = s.spread !== null && s.spread !== undefined && s.spread > s.max_spread;
     return el("tr", null,
       el("td", null, el("b", null, s.symbol), el("div", { class: "muted small" }, `${s.broker_symbol} · ${s.timeframe} · ${s.session}`)),
+      quoteCell(s.symbol, "bid", q.bid, q.digits ?? 5),
+      quoteCell(s.symbol, "ask", q.ask, q.digits ?? 5),
+      changeCell(q.change_pct),
       el("td", null, s.enabled ? "да" : "нет"),
       el("td", { class: "num" }, s.rsi === null || s.rsi === undefined ? "—" : fmt(s.rsi)),
       el("td", null, s.zone ? tag(s.zone, s.zone) : "нет"),
       el("td", { class: "num" + (spreadBad ? " bad-text" : "") }, `${s.spread ?? "—"} / ${s.max_spread}`),
-      el("td", null, sig ? el("span", null, tag(sig.direction, sig.direction), " ", serverTime(sig.bar_time)) : "—"),
+      el("td", null, sig ? el("span", null, tag(sig.direction, sig.direction), " ", srvPc(sig.bar_time)) : "—"),
       el("td", null, tag(SYMBOL_STATUS[s.status] || s.status, s.status)),
       el("td", null, riskCell),
     );
   });
-  fillTable("symbolsTable", rows, "нет символов", 8);
+  fillTable("symbolsTable", rows, "нет символов", 11);
   updateSymbolSelect(list);
+  drawForming();
+}
+
+// Текущая незакрытая свеча: серая, поверх закрытых. Стратегия её не учитывает.
+function drawForming() {
+  const sym = ui.selected;
+  const f = ui.forming[sym];
+  if (!ui.charts || !f || !ui.closedTime[sym] || f.time <= ui.closedTime[sym]) return;
+  const c = cssVar("--forming");
+  try {
+    ui.charts.candles.update({ time: f.time, open: f.open, high: f.high, low: f.low, close: f.close,
+      color: c, borderColor: c, wickColor: c });
+  } catch (e) { /* график ещё не готов — нарисуем при следующем обновлении */ }
 }
 
 function renderPositions(list) {
@@ -232,7 +294,7 @@ function renderPositions(list) {
 
 function renderTrades(list) {
   const rows = list.slice().reverse().map((t) => el("tr", null,
-    el("td", { class: "mono" }, serverTime(t.time)),
+    el("td", { class: "mono" }, srvPc(t.time, false)),
     el("td", null, t.symbol),
     el("td", null, t.entry === "IN" ? "вход" : "выход"),
     el("td", null, t.side ? tag(t.side, t.side) : "—"),
@@ -256,7 +318,7 @@ function renderDecisions(list) {
       ? el("span", { class: "ok-text" }, "одобрено")
       : el("span", { class: "bad-text" }, `${d.failed_check}: ${d.reason || ""}`);
     return el("tr", null,
-      el("td", { class: "mono" }, localTime(d.ts)),
+      el("td", { class: "mono" }, recTime(d)),
       el("td", null, d.symbol, d.retry ? el("span", { class: "muted small" }, " (повтор)") : ""),
       el("td", null, d.signal ? tag(d.signal, d.signal) : "—"),
       el("td", null, dots),
@@ -272,7 +334,7 @@ function renderEvents(list) {
   if (!list.length) { ul.append(el("li", { class: "muted" }, "событий нет")); return; }
   for (const e of list) {
     ul.append(el("li", null,
-      el("span", { class: "mono muted" }, localTime(e.ts)),
+      el("span", { class: "mono muted" }, recTime(e)),
       el("span", { class: `lvl ${e.level}` }, e.level),
       el("pre", null, e.text || e.event)));
   }
@@ -280,16 +342,51 @@ function renderEvents(list) {
 
 $("levelFilter").addEventListener("change", (ev) => { ui.level = ev.target.value; refresh(); });
 
+// ---------------------------------------------------------------- theme
+// Светлая / тёмная тема: по умолчанию — как в системе; выбор пользователя запоминается в браузере.
+const themeStore = {
+  get() { try { return window.localStorage.getItem("mt_theme"); } catch (e) { return null; } },
+  set(v) { try { window.localStorage.setItem("mt_theme", v); } catch (e) { /* без хранилища — ок */ } },
+};
+function systemTheme() {
+  try { return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"; } catch (e) { return "dark"; }
+}
+function currentTheme() { return document.documentElement.dataset.theme || systemTheme(); }
+function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+function chartColors() {
+  return {
+    layout: { background: { color: cssVar("--panel") }, textColor: cssVar("--muted") },
+    grid: { vertLines: { color: cssVar("--grid") }, horzLines: { color: cssVar("--grid") } },
+    timeScale: { borderColor: cssVar("--line") },
+    rightPriceScale: { borderColor: cssVar("--line") },
+  };
+}
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  $("themeBtn").textContent = theme === "light" ? "Тёмная тема" : "Светлая тема";
+  if (ui.charts) {
+    ui.charts.main.applyOptions(chartColors());
+    ui.charts.rsiChart.applyOptions(chartColors());
+  }
+}
+$("themeBtn").addEventListener("click", () => {
+  const next = currentTheme() === "light" ? "dark" : "light";
+  themeStore.set(next);
+  applyTheme(next);
+});
+applyTheme(themeStore.get() || systemTheme());
+
 // ---------------------------------------------------------------- chart
 function initCharts() {
   if (!window.LightweightCharts) return null;
   const LC = window.LightweightCharts;
+  const c = chartColors();
   const base = {
     autoSize: true,
-    layout: { background: { color: "#151b23" }, textColor: "#8b96a5", attributionLogo: true },
-    grid: { vertLines: { color: "#1f2630" }, horzLines: { color: "#1f2630" } },
-    timeScale: { timeVisible: true, secondsVisible: false, borderColor: "#2a323d" },
-    rightPriceScale: { borderColor: "#2a323d", minimumWidth: 70 },
+    layout: { ...c.layout, attributionLogo: true },
+    grid: c.grid,
+    timeScale: { timeVisible: true, secondsVisible: false, ...c.timeScale },
+    rightPriceScale: { ...c.rightPriceScale, minimumWidth: 70 },
     crosshair: { mode: LC.CrosshairMode.Normal },
     localization: { locale: "ru-RU" },
   };
@@ -349,7 +446,11 @@ async function loadCandles(sym) {
       : { time: m.time, position: "aboveBar", color: "#f85149", shape: "arrowDown", text: `SELL ${m.rsi ?? ""}` }));
     ui.charts.rsi.setData(d.rsi);
     ui.loadedBar[sym] = d.last_bar_time;
-    $("chartInfo").textContent = `${d.timeframe} · последняя закрытая свеча ${serverTime(d.last_bar_time)} (сервер) · сигналов на графике: ${(d.markers || []).length}`;
+    ui.closedTime[sym] = d.last_bar_time;
+    drawForming();
+    $("chartInfo").textContent = `${d.timeframe} · последняя закрытая свеча ${srvPc(d.last_bar_time)} · ` +
+      `серая свеча — текущая, ещё не закрыта (стратегия её не учитывает) · время на оси — сервер · ` +
+      `сигналов на графике: ${(d.markers || []).length}`;
   } catch (e) {
     $("chartInfo").textContent = "нет данных свечей (бот ещё не записал файл)";
     ui.loadedBar[sym] = null;
@@ -357,23 +458,36 @@ async function loadCandles(sym) {
 }
 
 // ---------------------------------------------------------------- refresh loop
-async function refresh() {
+let fastBusy = false, slowBusy = false;
+async function refreshFast() {
+  if (fastBusy) return;
+  fastBusy = true;
   try {
-    const lvl = ui.level ? `?level=${encodeURIComponent(ui.level)}` : "";
-    const [status, symbols, positions, trades, decisions, events] = await Promise.all([
+    const [status, symbols, positions] = await Promise.all([
       getJSON("/api/status"), getJSON("/api/symbols"), getJSON("/api/positions"),
-      getJSON("/api/trades"), getJSON("/api/decisions"), getJSON(`/api/events${lvl}`),
     ]);
     renderStatus(status);
     renderSymbols(symbols.symbols);
     renderPositions(positions.positions);
+  } catch (e) {
+    banner("Нет связи с сервером дашборда (python -m bot.ui остановлен?)");
+  } finally { fastBusy = false; }
+}
+async function refreshSlow() {
+  if (slowBusy) return;
+  slowBusy = true;
+  try {
+    const lvl = ui.level ? `?level=${encodeURIComponent(ui.level)}` : "";
+    const [trades, decisions, events] = await Promise.all([
+      getJSON("/api/trades"), getJSON("/api/decisions"), getJSON(`/api/events${lvl}`),
+    ]);
     renderTrades(trades.trades);
     renderDecisions(decisions.decisions);
     renderEvents(events.events);
-  } catch (e) {
-    banner("Нет связи с сервером дашборда (python -m bot.ui остановлен?)");
-  }
+  } catch (e) { /* баннер покажет быстрый цикл */ } finally { slowBusy = false; }
 }
+function refresh() { refreshFast(); refreshSlow(); }
 
 refresh();
-setInterval(refresh, REFRESH_MS);
+setInterval(refreshFast, REFRESH_FAST_MS);
+setInterval(refreshSlow, REFRESH_SLOW_MS);

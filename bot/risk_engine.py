@@ -27,7 +27,8 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import mt5const as C
-from .config import Config, SymbolCfg
+from . import timefmt
+from .config import TF_SECONDS, Config, SymbolCfg
 from .mt5_gateway import Gateway, minute_of_day, server_day, server_day_start
 from .sizing import loss_per_lot, size_position
 from .state import BotState
@@ -69,13 +70,13 @@ def in_session(snap: MarketSnapshot, sc: SymbolCfg) -> bool:
 
 
 def spread_spike(snap: MarketSnapshot, sc: SymbolCfg, multiplier: float) -> Optional[int]:
-    """Спред > multiplier × лимита ВНУТРИ сессии символа -> вернуть спред (п.), иначе None.
+    """Спред > multiplier × лимита ВНУТРИ окна торговли символа -> вернуть спред (п.), иначе None.
 
-    Вне сессии всплески (ролловер около полуночи) игнорируются: входов там нет,
-    а блок «до следующего дня» в 00:05 выключил бы символ на весь день.
+    Вне окна и когда рынок закрыт по расписанию брокера (перерыв, выходные)
+    котировки не идут или «замёрзли» — такие спреды не считаются: входов там нет.
     """
     sp = spread_points(snap)
-    if sp is None or not in_session(snap, sc):
+    if sp is None or not in_session(snap, sc) or snap.market_open is False:
         return None
     return sp if sp > multiplier * sc.max_spread_points else None
 
@@ -93,8 +94,12 @@ def position_risk_usd(pos: PositionInfo, spec: Optional[SymbolSpec], account_cur
     return max(0.0, signed * loss * pos.volume)
 
 
-def build_snapshot(gw: Gateway, cfg: Config, symbol: str) -> MarketSnapshot:
-    """Собирает свежие данные терминала для решения по символу."""
+def build_snapshot(gw: Gateway, cfg: Config, symbol: str, sessions=None,
+                   cycle_now: Optional[int] = None, soft_pause: str = "") -> MarketSnapshot:
+    """Собирает свежие данные терминала для решения по символу.
+
+    sessions — BrokerSessions (расписание брокера), cycle_now — одно время сервера
+    на весь цикл, soft_pause — причина мягкой паузы (бот сам снимет её)."""
     sc = cfg.symbols[symbol]
     spec = gw.symbol_spec(symbol, sc.broker_symbol)
     tick = gw.tick(sc.broker_symbol)
@@ -113,13 +118,29 @@ def build_snapshot(gw: Gateway, cfg: Config, symbol: str) -> MarketSnapshot:
 
     realized = 0.0
     keys: List[str] = [p.comment for p in raw_positions if p.comment]
-    if tick is not None:
-        day_start = server_day_start(tick_server_now(tick))
+    entries: List[Tuple[str, str, int]] = []
+    now = cycle_now if cycle_now is not None else tick_server_now(tick)
+    if now is not None:
+        day_start = server_day_start(now)
         for d in gw.deals(day_start, cfg.runtime.magic):
             realized += d.net
             if d.comment:
                 keys.append(d.comment)
-    return MarketSnapshot(symbol, spec, tick, terminal, account, tuple(positions), realized, tuple(keys))
+            if d.entry == C.DEAL_ENTRY_IN:
+                side = "BUY" if d.deal_type == 0 else ("SELL" if d.deal_type == 1 else "")
+                entries.append((d.symbol, side, d.time))
+    market_open, note = None, ""
+    if sessions is not None and now is not None:
+        sched = sessions.get(sc.broker_symbol)
+        if sched is not None:
+            market_open = sched.is_open(now)
+            if not market_open:
+                nxt = sched.next_open(now)
+                src = "скрипт" if sched.source == "script" else "история M1"
+                note = f"источник: {src}" + (f", откроется {timefmt.both_from_server(nxt)}" if nxt else "")
+    return MarketSnapshot(symbol, spec, tick, terminal, account, tuple(positions), realized, tuple(keys),
+                          entries_today=tuple(entries), market_open=market_open, market_note=note,
+                          cycle_now=cycle_now, soft_pause=soft_pause)
 
 
 # ---------------------------------------------------------------- main entry
@@ -145,7 +166,7 @@ def evaluate(sig: SignalResult, snap: MarketSnapshot, state: BotState, cfg: Conf
                                 plan=ctx.get("plan"), sizing=ctx.get("sizing"), actions=tuple(actions))
         return RiskDecision(False, symbol, direction, key, tuple(results), failed_check=failed.name,
                             reason=failed.detail, plan=ctx.get("plan"), sizing=ctx.get("sizing"),
-                            actions=tuple(actions))
+                            actions=tuple(actions), reason_code=failed.code or failed.name)
 
     for name in CHECK_ORDER:
         res = _CHECKS[name](sig, snap, state, cfg, sc, broker, ctx, actions, key, allow_key)
@@ -160,54 +181,64 @@ def evaluate(sig: SignalResult, snap: MarketSnapshot, state: BotState, cfg: Conf
 def _bot_state(sig, snap, state, cfg, sc, broker, ctx, actions, key, allow_key):
     ks = state.global_.kill_switch
     if ks.active:
-        return CheckResult("bot_state", False, f"kill-switch активен: {ks.reason}")
+        return CheckResult("bot_state", False, f"kill-switch активен: {ks.reason}", code="kill_switch")
     if state.global_.paused:
-        return CheckResult("bot_state", False, "бот на паузе")
+        return CheckResult("bot_state", False, "бот на паузе", code="paused")
+    if snap.soft_pause:
+        return CheckResult("bot_state", False, f"мягкая пауза: {snap.soft_pause}", code="soft_pause")
     if not sc.enabled:
-        return CheckResult("bot_state", False, "символ выключен в конфиге")
+        return CheckResult("bot_state", False, "символ выключен в конфиге", code="disabled")
     if sig.signal not in (Signal.BUY, Signal.SELL) or sig.bar_time is None or sig.candle is None:
-        return CheckResult("bot_state", False, "нет сигнала")
+        return CheckResult("bot_state", False, "нет сигнала", code="no_signal")
     return CheckResult("bot_state", True)
 
 
 def _terminal_session(sig, snap, state, cfg, sc, broker, ctx, actions, key, allow_key):
     t, a, spec = snap.terminal, snap.account, snap.spec
+    name = "terminal_session"
     if not t.connected:
-        return CheckResult("terminal_session", False, "терминал не подключён")
+        return CheckResult(name, False, "терминал не подключён", code="disconnected")
     if not t.trade_allowed:
-        return CheckResult("terminal_session", False, "алготорговля в терминале выключена")
+        return CheckResult(name, False, "алготорговля в терминале выключена", code="algo_off")
     if a is None or not a.trade_allowed or not a.trade_expert:
-        return CheckResult("terminal_session", False, "торговля по счёту запрещена")
+        return CheckResult(name, False, "торговля по счёту запрещена", code="account")
     if spec is None:
-        return CheckResult("terminal_session", False, "symbol_info недоступен")
+        return CheckResult(name, False, "symbol_info недоступен", code="no_symbol")
     if spec.trade_mode != C.SYMBOL_TRADE_MODE_FULL:
-        return CheckResult("terminal_session", False, f"рынок закрыт/торговля ограничена (trade_mode={spec.trade_mode})")
+        return CheckResult(name, False, f"рынок закрыт/торговля ограничена (trade_mode={spec.trade_mode})",
+                           code="market_closed")
     now = snap.server_now
     if now is None:
-        return CheckResult("terminal_session", False, "нет тика — время сервера неизвестно")
+        return CheckResult(name, False, "нет тика — время сервера неизвестно", code="no_tick")
     mod = minute_of_day(now)
-    vals = {"server_time_min": mod, "session": sc.session.text}
+    vals = {"server_time_min": mod, "session": sc.session.text, "broker_open": snap.market_open}
     if not sc.session.contains(mod):
-        return CheckResult("terminal_session", False, f"вне сессии {sc.session.text}", vals)
+        return CheckResult(name, False, f"вне окна торговли {sc.session.text} (время сервера)", vals,
+                           code="outside_window")
+    if snap.market_open is False:
+        note = f" ({snap.market_note})" if snap.market_note else ""
+        return CheckResult(name, False, f"рынок закрыт по расписанию брокера{note}", vals, code="market_closed")
     ctx["day"] = server_day(now)
-    return CheckResult("terminal_session", True, values=vals)
+    return CheckResult(name, True, values=vals)
 
 
 def _data_fresh(sig, snap, state, cfg, sc, broker, ctx, actions, key, allow_key):
     age = snap.tick.age_sec
     vals = {"tick_age_sec": age if age != float("inf") else None, "max": cfg.risk.tick_max_age_sec}
     if not age <= cfg.risk.tick_max_age_sec:
-        return CheckResult("data_fresh", False, "последний тик слишком старый или возраст неизвестен", vals)
+        return CheckResult("data_fresh", False,
+                           "последний тик устарел или возраст неизвестен (рынок закрыт, праздник или нет связи)",
+                           vals, code="stale_tick")
     return CheckResult("data_fresh", True, values=vals)
 
 
 def _spread(sig, snap, state, cfg, sc, broker, ctx, actions, key, allow_key):
     if state.is_spread_blocked(snap.symbol, ctx["day"]):
-        return CheckResult("spread", False, "символ заблокирован по спреду до следующего дня")
+        return CheckResult("spread", False, "символ заблокирован по спреду до следующего дня", code="spread_blocked")
     sp = spread_points(snap)
     vals = {"spread_points": sp, "max_spread_points": sc.max_spread_points}
     if sp is None or sp > sc.max_spread_points:
-        return CheckResult("spread", False, f"спред {sp} п. > {sc.max_spread_points} п.", vals)
+        return CheckResult("spread", False, f"спред {sp} п. > {sc.max_spread_points} п.", vals, code="spread")
     return CheckResult("spread", True, values=vals)
 
 
@@ -216,23 +247,31 @@ def _limits(sig, snap, state, cfg, sc, broker, ctx, actions, key, allow_key):
     total = len(snap.positions)
     on_symbol = sum(1 for p in snap.positions if p.symbol == sc.broker_symbol)
     broker_to_name = {s.broker_symbol: n for n, s in cfg.symbols.items()}
+    # Сделки за день: источник — история терминала, state — кэш (берём большее,
+    # чтобы не превысить лимит ни при потере state, ни при задержке истории).
+    trades_total = max(state.global_.trades_today, snap.trades_today())
+    trades_sym = max(state.sym(snap.symbol).trades_today, snap.trades_today(sc.broker_symbol))
     vals = {"open_total": total, "open_symbol": on_symbol,
-            "trades_today": state.global_.trades_today,
-            "symbol_trades_today": state.sym(snap.symbol).trades_today}
+            "trades_today": trades_total, "symbol_trades_today": trades_sym,
+            "trades_today_terminal": snap.trades_today(), "trades_today_state": state.global_.trades_today}
     if total >= r.max_open_positions:
-        return CheckResult("limits", False, f"открыто позиций {total} >= {r.max_open_positions}", vals)
+        return CheckResult("limits", False, f"открыто позиций {total} >= {r.max_open_positions}", vals,
+                           code="max_positions")
     if on_symbol >= r.max_positions_per_symbol:
-        return CheckResult("limits", False, f"по символу открыто {on_symbol} >= {r.max_positions_per_symbol}", vals)
+        return CheckResult("limits", False, f"по символу открыто {on_symbol} >= {r.max_positions_per_symbol}",
+                           vals, code="max_symbol_positions")
     for g in cfg.groups_of(snap.symbol):
         n = sum(1 for p in snap.positions if broker_to_name.get(p.symbol) in g.symbols)
         vals[f"group_{g.name}"] = n
         if n >= g.max_positions:
-            return CheckResult("limits", False, f"группа {g.name}: открыто {n} >= {g.max_positions}", vals)
-    if state.global_.trades_today >= r.max_trades_per_day:
-        return CheckResult("limits", False, f"сделок за день {state.global_.trades_today} >= {r.max_trades_per_day}", vals)
-    st = state.sym(snap.symbol).trades_today
-    if st >= sc.max_trades_per_day:
-        return CheckResult("limits", False, f"сделок по символу за день {st} >= {sc.max_trades_per_day}", vals)
+            return CheckResult("limits", False, f"группа {g.name}: открыто {n} >= {g.max_positions}", vals,
+                               code="correlation_group")
+    if trades_total >= r.max_trades_per_day:
+        return CheckResult("limits", False, f"сделок за день {trades_total} >= {r.max_trades_per_day}", vals,
+                           code="max_trades_day")
+    if trades_sym >= sc.max_trades_per_day:
+        return CheckResult("limits", False, f"сделок по символу за день {trades_sym} >= {sc.max_trades_per_day}",
+                           vals, code="max_symbol_trades_day")
     return CheckResult("limits", True, values=vals)
 
 
@@ -242,10 +281,12 @@ def _daily_loss(sig, snap, state, cfg, sc, broker, ctx, actions, key, allow_key)
     vals = {"realized": round(snap.realized_pnl_today, 2), "floating": round(snap.floating_pnl, 2),
             "day_pnl": round(day_pnl, 2), "limit": limit}
     if state.is_daily_loss_blocked(ctx["day"]):
-        return CheckResult("daily_loss", False, "новые входы заблокированы до следующего дня (дневной убыток)", vals)
+        return CheckResult("daily_loss", False, "новые входы заблокированы до следующего дня (дневной убыток)",
+                           vals, code="daily_loss")
     if day_pnl <= -limit + EPS:
         actions.append(ACTION_BLOCK_DAY_LOSS)
-        return CheckResult("daily_loss", False, f"дневной убыток {day_pnl:.2f} достиг лимита {limit:.2f}", vals)
+        return CheckResult("daily_loss", False, f"дневной убыток {day_pnl:.2f} достиг лимита {limit:.2f}", vals,
+                           code="daily_loss")
     return CheckResult("daily_loss", True, values=vals)
 
 
@@ -256,13 +297,13 @@ def _sizing(sig, snap, state, cfg, sc, broker, ctx, actions, key, allow_key):
         entry = tick.ask
         sl = round_price(candle.low - buffer, spec.tick_size, spec.digits, "down")
         if sl >= entry:
-            return CheckResult("sizing", False, f"цена {entry} уже ниже SL {sl}")
+            return CheckResult("sizing", False, f"цена {entry} уже ниже SL {sl}", code="price_beyond_sl")
         tp = round_price(entry + cfg.strategy.rr * (entry - sl), spec.tick_size, spec.digits, "nearest")
     else:
         entry = tick.bid
         sl = round_price(candle.high + buffer, spec.tick_size, spec.digits, "up")
         if sl <= entry:
-            return CheckResult("sizing", False, f"цена {entry} уже выше SL {sl}")
+            return CheckResult("sizing", False, f"цена {entry} уже выше SL {sl}", code="price_beyond_sl")
         tp = round_price(entry - cfg.strategy.rr * (sl - entry), spec.tick_size, spec.digits, "nearest")
     sz: SizingResult = size_position(spec, sig.signal, entry, sl, cfg.risk.risk_usd, cfg.risk.risk_usd_max,
                                      cfg.account_currency, broker.calc_profit)
@@ -270,7 +311,7 @@ def _sizing(sig, snap, state, cfg, sc, broker, ctx, actions, key, allow_key):
     vals = {"entry": entry, "sl": sl, "tp": tp, "volume": sz.volume, "risk_usd": round(sz.risk_usd, 2),
             "loss_per_lot": round(sz.loss_per_lot, 4), "method": sz.method}
     if not sz.ok:
-        return CheckResult("sizing", False, sz.reason, vals)
+        return CheckResult("sizing", False, sz.reason, vals, code=sz.code or "sizing")
     ctx["plan"] = OrderPlan(
         symbol=snap.symbol, broker_symbol=sc.broker_symbol, direction=sig.signal, volume=sz.volume,
         price=entry, sl=sl, tp=tp, deviation=sc.deviation_points, magic=cfg.runtime.magic, key=key,
@@ -284,14 +325,16 @@ def _daily_budget(sig, snap, state, cfg, sc, broker, ctx, actions, key, allow_ke
     loss_today = max(0.0, -snap.realized_pnl_today)
     unknown = [p.ticket for p in snap.positions if p.risk_usd is None]
     if unknown:
-        return CheckResult("daily_budget", False, f"риск открытых позиций неизвестен (нет SL?): {unknown}")
+        return CheckResult("daily_budget", False, f"риск открытых позиций неизвестен (нет SL?): {unknown}",
+                           code="daily_budget")
     open_risk = sum(p.risk_usd for p in snap.positions)
     new_risk = ctx["sizing"].risk_usd
     total = loss_today + open_risk + new_risk
     vals = {"loss_today": round(loss_today, 2), "open_risk": round(open_risk, 2),
             "new_risk": round(new_risk, 2), "total": round(total, 2), "limit": limit}
     if total > limit + EPS:
-        return CheckResult("daily_budget", False, f"худший случай дня {total:.2f} > {limit:.2f}", vals)
+        return CheckResult("daily_budget", False, f"худший случай дня {total:.2f} > {limit:.2f}", vals,
+                           code="daily_budget")
     return CheckResult("daily_budget", True, values=vals)
 
 
@@ -299,7 +342,7 @@ def _stops(sig, snap, state, cfg, sc, broker, ctx, actions, key, allow_key):
     plan: OrderPlan = ctx["plan"]
     spec, tick = snap.spec, snap.tick
     if plan.sl <= 0 or plan.tp <= 0:
-        return CheckResult("stops", False, "SL и TP обязательны")
+        return CheckResult("stops", False, "SL и TP обязательны", code="stops")
     min_dist = spec.stops_level * spec.point
     vals = {"sl": plan.sl, "tp": plan.tp, "stops_level_points": spec.stops_level,
             "bid": tick.bid, "ask": tick.ask}
@@ -310,7 +353,7 @@ def _stops(sig, snap, state, cfg, sc, broker, ctx, actions, key, allow_key):
         ok = plan.sl > tick.ask and plan.tp < tick.ask and \
             plan.sl - tick.ask >= min_dist - EPS and tick.ask - plan.tp >= min_dist - EPS
     if not ok:
-        return CheckResult("stops", False, "SL/TP на неверной стороне или ближе stops level", vals)
+        return CheckResult("stops", False, "SL/TP на неверной стороне или ближе stops level", vals, code="stops")
     return CheckResult("stops", True, values=vals)
 
 
@@ -318,12 +361,12 @@ def _margin(sig, snap, state, cfg, sc, broker, ctx, actions, key, allow_key):
     plan: OrderPlan = ctx["plan"]
     m = broker.calc_margin(plan.direction, plan.broker_symbol, plan.volume, plan.price)
     if m is None:
-        return CheckResult("margin", False, f"order_calc_margin вернул None: {broker.last_error()}")
+        return CheckResult("margin", False, f"order_calc_margin вернул None: {broker.last_error()}", code="margin")
     need = m * (1 + cfg.risk.margin_buffer_pct / 100.0)
     free = snap.account.margin_free
     vals = {"margin": round(m, 2), "need_with_buffer": round(need, 2), "margin_free": round(free, 2)}
     if need > free + EPS:
-        return CheckResult("margin", False, f"нужно {need:.2f} с запасом, свободно {free:.2f}", vals)
+        return CheckResult("margin", False, f"нужно {need:.2f} с запасом, свободно {free:.2f}", vals, code="margin")
     return CheckResult("margin", True, values=vals)
 
 
@@ -333,15 +376,26 @@ def _order_check(sig, snap, state, cfg, sc, broker, ctx, actions, key, allow_key
     r = broker.order_check(req)
     vals = {"retcode": r.retcode, "comment": r.comment}
     if r.retcode not in C.ORDER_CHECK_OK:
-        return CheckResult("order_check", False, f"order_check: {r.retcode} {r.comment}", vals)
+        if r.retcode == C.TRADE_RETCODE_MARKET_CLOSED:
+            return CheckResult("order_check", False, f"рынок закрыт (order_check {r.retcode} {r.comment})", vals,
+                               code="market_closed")
+        return CheckResult("order_check", False, f"order_check: {r.retcode} {r.comment}", vals, code="order_check")
     return CheckResult("order_check", True, values=vals)
 
 
 def _idempotency(sig, snap, state, cfg, sc, broker, ctx, actions, key, allow_key):
     if key in snap.terminal_keys:
-        return CheckResult("idempotency", False, f"ордер с ключом {key} уже есть в терминале")
+        return CheckResult("idempotency", False, f"ордер с ключом {key} уже есть в терминале", code="duplicate")
     if state.has_key(snap.symbol, key) and key != allow_key:
-        return CheckResult("idempotency", False, f"ключ {key} уже использован")
+        return CheckResult("idempotency", False, f"ключ {key} уже использован", code="duplicate")
+    # Доп. сверка (если брокер затёр comment, а state потерян): вход по тому же символу и
+    # направлению, открытый после закрытия сигнальной свечи, считается этим же сигналом.
+    bar_close = int(sig.bar_time) + TF_SECONDS.get(sc.timeframe, 0)
+    entries = list(snap.entries_today) + [(p.symbol, p.direction.value, p.time) for p in snap.positions]
+    for sym, direction, t in entries:
+        if sym == sc.broker_symbol and direction == sig.signal.value and t >= bar_close:
+            return CheckResult("idempotency", False,
+                               f"уже есть вход {direction} по {sym} после закрытия сигнальной свечи", code="duplicate")
     return CheckResult("idempotency", True, values={"key": key})
 
 

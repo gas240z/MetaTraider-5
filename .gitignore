@@ -7,3 +7,16 @@ reports/
 __pycache__/
 .pytest_cache/
 .coverage*
+.env
+.venv/
+__pycache__/
+*.pyc
+.coverage*
+.pytest_cache/
+state/
+logs/
+reports/
+candles/
+metatraider_backup_*/
+config/config.yaml
+config/*.bak*

@@ -18,7 +18,7 @@ class Env:
         self.store = StateStore(str(tmp_path / "state.json"))
         self.log = JsonLogger(str(tmp_path / "bot.jsonl"))
         self.events = []
-        notify = lambda e, p: self.events.append((e, p))
+        notify = lambda e, p, **kw: self.events.append((e, p))
         self.kill = KillSwitch(self.gw, self.cfg, self.store, self.state, self.log, notify)
         self.ex = Executor(self.gw, self.cfg, self.store, self.state, self.log, self.kill, notify,
                            sleep=lambda s: None)
@@ -122,9 +122,18 @@ def test_requote_but_actually_filled_is_detected(env):
     assert len(env.gw.sent) == 1
 
 
+def test_partial_fill_accepted_with_alert(env):
+    from dataclasses import replace
+    env.gw.position_tweak = lambda p: replace(p, volume=0.01)        # план 0.03, SL/TP верные
+    r = env.run()
+    assert r.status == "opened_partial" and r.position.volume == 0.01
+    assert not env.state.global_.kill_switch.active
+    assert "position_partial" in env.event_names() and "position_opened" in env.event_names()
+
+
 def test_mismatch_volume_triggers_kill_switch(env):
     from dataclasses import replace
-    env.gw.position_tweak = lambda p: replace(p, volume=p.volume / 2)
+    env.gw.position_tweak = lambda p: replace(p, volume=p.volume * 2)  # больше плана
     r = env.run()
     assert r.status == "mismatch" and "объём" in r.detail
     ks = env.state.global_.kill_switch

@@ -24,6 +24,10 @@ from .mt5_gateway import Gateway, gmt_offset_minutes
 from .types import SymbolSpec
 
 
+NETTING_WARNING = ("счёт с неттингом: по символу может быть только одна позиция, ручная сделка по тому же "
+                   "символу сольётся с позицией бота. Рекомендуется счёт с хеджингом.")
+
+
 class StartupError(RuntimeError):
     def __init__(self, failures: List[str]):
         super().__init__("; ".join(failures))
@@ -60,7 +64,10 @@ def startup_checks(gw: Gateway, cfg: Config, log: JsonLogger,
             log.log("event", level="WARNING", event="live_on_demo_account",
                     message="mode: LIVE на демо-счёте")
         log.log("startup_account", login=acc.login, currency=acc.currency, balance=acc.balance,
-                equity=acc.equity, trade_mode=acc.trade_mode, mode=cfg.mode)
+                equity=acc.equity, trade_mode=acc.trade_mode, mode=cfg.mode, margin_mode=acc.margin_mode,
+                server=acc.server)
+        if acc.margin_mode == C.ACCOUNT_MARGIN_MODE_RETAIL_NETTING:
+            log.log("event", level="WARNING", event="netting_account", message=NETTING_WARNING)
 
     specs: Dict[str, SymbolSpec] = {}
     newest_tick: Optional[int] = None

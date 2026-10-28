@@ -103,6 +103,8 @@ def build_snapshot(*, cfg, state, views: Dict[str, Dict[str, Any]], account, pos
             status = "spread_blocked"
         elif v.get("issue"):
             status = "no_data"
+        elif v.get("market_open") is False:
+            status = "market_closed"            # по расписанию брокера
         else:
             status = "active"
         last_signal = v.get("last_signal")
@@ -116,6 +118,7 @@ def build_snapshot(*, cfg, state, views: Dict[str, Dict[str, Any]], account, pos
             "status": status, "issue": v.get("issue"),
             "trades_today": ss.trades_today if ss else 0, "max_trades_today": sc.max_trades_per_day,
             "last_signal": last_signal, "last_risk": v.get("last_risk"),
+            "quote": v.get("quote"), "forming": v.get("forming"),       # только для отображения
         })
 
     acc = None

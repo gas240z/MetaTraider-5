@@ -35,7 +35,7 @@ def test_check_full_report_read_only():
     assert code == 0
     assert gw.sent == []                                   # ни одного order_send
     assert len(gw.checked) >= 2                            # пробные order_check
-    for needle in ("Тип счёта", "DEMO", "USD / USD", "GMT+03:00", "IOC -> IOC", "10/20",
+    for needle in ("Тип счёта", "DEMO", "USD / USD", "GMT+03:00", "IOC -> IOC", "10 / 20 (50%)",
                    "order_calc_profit", "SIGNAL_BUY", "SIGNAL_SELL", "БЫЧИЙ", "МЕДВЕЖИЙ",
                    "1.07680", "OK 0 Done", "Пройдены"):
         assert needle in text, needle
@@ -77,7 +77,7 @@ def test_check_sizing_refusal_and_no_account():
     lines, out = capture()
     assert run_check(gw, make_cfg(), out) == 1
     text = "\n".join(lines)
-    assert "отказ: min лот" in text and "недоступен" in text
+    assert "отказ: min_lot_risk: min лот" in text and "недоступен" in text
 
 
 # ---------------------------------------------------------------- unlock
@@ -139,3 +139,71 @@ def test_tables():
     t = table(["a", "bb"], [[1, None], [True, "xyz"]])
     assert "| да | xyz |" in t and "—" in t
     assert "Параметр" in kv([["k", "v"]])
+
+
+# ---------------------------------------------------------------- check: Exness, сессии, min лот
+
+def _exness_check(tmp_path, sessions_json=None, generated="2026.10.18 12:00:00", netting=False):
+    from test_exness import exness_gw
+    from bot import mt5const as C
+    gw = exness_gw()
+    for b in ("EURUSDm", "XAUUSDm", "US30m"):
+        base = {"EURUSDm": 1.08, "XAUUSDm": 2650.0, "US30m": 45000.0}[b]
+        unit = {"EURUSDm": 0.00002, "XAUUSDm": 6.0, "US30m": 10.0}[b]
+        gw.candles[b] = to_market(uptrend(), base, unit, BAR_TIME, {"EURUSDm": 5, "XAUUSDm": 3, "US30m": 1}[b])
+    if netting:
+        gw.acc = replace(gw.acc, margin_mode=C.ACCOUNT_MARGIN_MODE_RETAIL_NETTING)
+    if sessions_json is not None:
+        f = tmp_path / "MQL5" / "Files" / "metatraider_sessions.json"
+        f.parent.mkdir(parents=True)
+        f.write_text(json.dumps({"format": 1, "generated_gmt": generated, "symbols": sessions_json}), encoding="utf-8")
+        gw.data_path = str(tmp_path)
+    cfg = make_cfg(exness=True)
+    lines, out = capture()
+    run_check(gw, cfg, out, utc_now=lambda: SERVER_NOW - 3 * 3600)
+    return "\n".join(lines)
+
+
+WEEK = ("mon", "tue", "wed", "thu", "fri")
+
+
+def test_check_exness_contract_volume_min_and_min_lot_verdict(tmp_path):
+    text = _exness_check(tmp_path)
+    assert "contract" in text and "5000" in text                       # contract_size XAG
+    assert "Риск минимального лота при SL = 1 × ATR(14) H1" in text
+    assert "торгуем" in text and "отклоняется по min_lot_risk" in text  # XAU с большим ATR
+    assert "200 / 700 (29%)" in text                                     # спред XAU в пунктах и %
+    assert "Файл скрипта не найден" in text
+
+
+def test_check_sessions_table_from_script_with_conflict_and_baku(tmp_path):
+    sess = {"EURUSDm": {d: [["00:00", "24:00"]] for d in WEEK},
+            "XAUUSDm": {d: [["01:05", "24:00"]] for d in WEEK}}
+    text = _exness_check(tmp_path, sess)
+    assert "Окно config (сервер)" in text and "Брокер (Баку)" in text
+    assert "пн–пт 00:00–24:00; сб, вс закрыто" in text
+    assert "скрипт, файлу 0 дн." in text or "скрипт, файлу 1 дн." in text
+    assert "окно включает неторговые часы: пн,вт,ср,чт,пт 01:00–01:05" in text
+    assert "Предупреждения" in text and "XAUUSD: окно 01:00-24:00 включает неторговые часы" in text
+
+
+def test_check_stale_sessions_file_and_netting_warning(tmp_path):
+    sess = {"EURUSDm": {d: [["00:00", "24:00"]] for d in WEEK}}
+    text = _exness_check(tmp_path, sess, generated="2026.08.01 00:00:00", netting=True)
+    assert "старше 30 дн." in text and "УСТАРЕЛ" in text
+    assert "неттинг (NETTING)" in text and "неттинг" in text.split("Предупреждения")[1].lower()
+
+
+def test_check_24h_window_and_stops_side_row(tmp_path):
+    from test_exness import exness_gw
+    gw = exness_gw()
+    # BUY: свеча с low чуть ниже ask, но SL окажется выше bid из-за широкого спреда
+    from builders import to_market, uptrend
+    gw.candles["XAGUSDm"] = to_market(uptrend(), 31.0, 0.0001, BAR_TIME, 3)
+    last = gw.candles["XAGUSDm"][-1]
+    gw.ticks["XAGUSDm"] = replace(gw.ticks["XAGUSDm"], bid=round(last.low - 0.080, 3), ask=round(last.low + 0.100, 3))   # SL = low − 0.060
+    lines, out = capture()
+    run_check(gw, make_cfg(exness=True), out, utc_now=lambda: SERVER_NOW - 3 * 3600)
+    text = "\n".join(lines)
+    assert "круглосуточно" in text and "04:00–04:00" not in text
+    assert "с неверной стороны от bid" in text

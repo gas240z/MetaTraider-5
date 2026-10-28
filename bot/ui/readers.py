@@ -53,11 +53,13 @@ def decisions(records: List[Dict[str, Any]], limit: int = 50) -> List[Dict[str, 
             continue
         rows.append(redact({
             "ts": r.get("ts"),
+            "server_time": r.get("server_time"), "pc_time": r.get("pc_time"), "pc_label": r.get("pc_label"),
             "symbol": r.get("symbol"),
             "signal": r.get("signal"),
             "approved": r.get("approved"),
             "retry": bool(r.get("retry")),
             "failed_check": r.get("failed_check"),
+            "reason_code": r.get("reason_code"),
             "reason": r.get("reason"),
             "checks": [{"name": c.get("name"),
                         "status": c.get("status") or ("skip" if c.get("skipped") else ("pass" if c.get("ok") else "fail")),
@@ -78,7 +80,8 @@ def events(records: List[Dict[str, Any]], limit: int = 100, min_level: Optional[
         level = str(r.get("level", "INFO")).upper()
         if LEVELS.get(level, 20) < threshold:
             continue
-        rows.append(redact({"ts": r.get("ts"), "level": level, "event": r.get("event"), "text": r.get("text", "")}))
+        rows.append(redact({"ts": r.get("ts"), "server_time": r.get("server_time"), "pc_time": r.get("pc_time"),
+                            "pc_label": r.get("pc_label"), "level": level, "event": r.get("event"), "text": r.get("text", "")}))
         if len(rows) >= limit:
             break
     return rows

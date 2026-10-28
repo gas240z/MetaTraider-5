@@ -16,12 +16,15 @@ from bot.types import (AccountInfo, BrokerResult, Candle, DealInfo, PositionInfo
 
 import os
 
-EXAMPLE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                       "config", "config.example.yaml")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EXAMPLE = os.path.join(ROOT, "tests", "config.test.yaml")          # стабильный конфиг для тестов
+EXNESS_EXAMPLE = os.path.join(ROOT, "config", "config.example.yaml")  # рабочий пример (Exness, суффикс m)
 
 # 2026-10-19 10:00:00 «время сервера» как epoch
 SERVER_NOW = int(datetime(2026, 10, 19, 10, 0, tzinfo=timezone.utc).timestamp())
 BAR_TIME = SERVER_NOW - 3600
+SERVER_GMT_OFFSET_MIN = 180                    # сервер GMT+3
+UTC_NOW = SERVER_NOW - SERVER_GMT_OFFSET_MIN * 60
 
 
 def raw_example() -> Dict[str, Any]:
@@ -29,8 +32,13 @@ def raw_example() -> Dict[str, Any]:
         return yaml.safe_load(f)
 
 
-def make_cfg(mutate: Optional[Callable[[Dict[str, Any]], None]] = None) -> Config:
-    raw = raw_example()
+def raw_exness() -> Dict[str, Any]:
+    with open(EXNESS_EXAMPLE, encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def make_cfg(mutate: Optional[Callable[[Dict[str, Any]], None]] = None, exness: bool = False) -> Config:
+    raw = raw_exness() if exness else raw_example()
     if mutate:
         mutate(raw)
     return parse_config(raw)
@@ -52,6 +60,23 @@ def spec(name: str, broker: str, **kw) -> SymbolSpec:
                      currency_profit="USD", currency_margin="USD"),
         "GER40": dict(point=0.01, digits=2, tick_size=0.01, tick_value=0.0108, contract_size=1,
                       currency_profit="EUR", currency_margin="EUR"),
+        # Exness (суффикс m) — оценочные спецификации; реальные значения показывает check
+        "EURUSDm": dict(point=1e-5, digits=5, tick_size=1e-5, tick_value=1.0, contract_size=100000,
+                        currency_profit="USD", currency_margin="EUR"),
+        "GBPUSDm": dict(point=1e-5, digits=5, tick_size=1e-5, tick_value=1.0, contract_size=100000,
+                        currency_profit="USD", currency_margin="GBP"),
+        "USDJPYm": dict(point=1e-3, digits=3, tick_size=1e-3, tick_value=0.6667, contract_size=100000,
+                        currency_profit="JPY", currency_margin="USD"),
+        "USTECm": dict(point=0.01, digits=2, tick_size=0.01, tick_value=0.01, contract_size=1,
+                       currency_profit="USD", currency_margin="USD"),
+        "US500m": dict(point=0.01, digits=2, tick_size=0.01, tick_value=0.01, contract_size=1,
+                       currency_profit="USD", currency_margin="USD"),
+        "US30m": dict(point=0.1, digits=1, tick_size=0.1, tick_value=0.1, contract_size=1,
+                      currency_profit="USD", currency_margin="USD"),
+        "XAUUSDm": dict(point=0.001, digits=3, tick_size=0.001, tick_value=0.1, contract_size=100,
+                        currency_profit="USD", currency_margin="USD"),
+        "XAGUSDm": dict(point=0.001, digits=3, tick_size=0.001, tick_value=5.0, contract_size=5000,
+                        currency_profit="USD", currency_margin="USD"),
     }
     base = dict(volume_min=0.01, volume_step=0.01, volume_max=100.0, stops_level=0, freeze_level=0,
                 trade_mode=C.SYMBOL_TRADE_MODE_FULL, filling_mode=C.SYMBOL_FILLING_IOC, visible=True)
@@ -102,6 +127,11 @@ class FakeGateway:
         self.next_ticket = 1000
         self.raise_on_positions = False
         self.rate_spread: Dict[str, int] = {}
+        self.data_path: Optional[str] = None                 # папка данных терминала
+        self.forming: Dict[str, Candle] = {}                 # текущая незакрытая свеча (дашборд)
+        self.day_change: Dict[str, float] = {}               # изменение за день, % (дашборд)
+        self.raise_on_live = False
+        self.m1_times: Dict[str, List[int]] = {}             # времена M1-баров (расписание из истории)
 
     # ------------------------------------------------------------ protocol
     def terminal_status(self) -> TerminalStatus:
@@ -123,6 +153,20 @@ class FakeGateway:
     def closed_rates(self, broker_symbol: str, timeframe: str, count: int):
         spread = self.rate_spread.get(broker_symbol, 10)
         return [(c, spread) for c in self.closed_candles(broker_symbol, timeframe, count)]
+
+    def forming_candle(self, broker_symbol: str, timeframe: str) -> Optional[Candle]:
+        if self.raise_on_live:
+            raise RuntimeError("live quote failure")
+        return self.forming.get(broker_symbol)
+
+    def price_change_pct(self, broker_symbol: str, bid: float) -> Optional[float]:
+        return self.day_change.get(broker_symbol)
+
+    def terminal_data_path(self) -> Optional[str]:
+        return self.data_path
+
+    def m1_bar_times(self, broker_symbol: str, count: int) -> List[int]:
+        return list(self.m1_times.get(broker_symbol, []))[-count:]
 
     def positions(self, magic: int) -> List[PositionInfo]:
         if self.raise_on_positions:

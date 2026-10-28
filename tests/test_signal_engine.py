@@ -138,3 +138,35 @@ def test_is_new_bar():
     assert is_new_bar(200, 100) is True
     assert is_new_bar(100, 100) is False
     assert is_new_bar(50, 100) is False
+
+
+# ---------------------------------------------------------------- ATR-фильтр выключен
+
+def test_atr_filter_off_ignores_atr_completely():
+    d = bullish_pin_after(downtrend(), rng=30.0)       # диапазон 30 п., ATR 6 п.
+    assert evaluate(d, params(atr_mult=10.0)).reason is SignalReason.RANGE_BELOW_ATR   # фильтр вкл
+    r = evaluate(d, params(atr_mult=10.0, atr_filter=False))
+    assert r.signal is Signal.BUY and r.reason is SignalReason.SIGNAL_BUY
+    assert r.atr is None and r.range_ok is None and r.extra == {"atr_filter": False}
+    json.dumps(r.to_dict())
+
+
+def test_atr_filter_off_small_pinbar_still_signals():
+    d = bullish_pin_after(downtrend(), rng=3.0)        # крошечный pinbar, намного меньше ATR
+    assert evaluate(d, params()).reason is SignalReason.RANGE_BELOW_ATR
+    assert evaluate(d, params(atr_filter=False)).signal is Signal.BUY
+
+
+def test_atr_filter_off_other_rules_unchanged():
+    d = downtrend()
+    pc = d[-1].close
+    not_pin = append(d, pc - 2, pc + 27, pc - 3, pc - 3)         # медвежья свеча в зоне BUY
+    assert evaluate(not_pin, params(atr_filter=False)).reason is SignalReason.NOT_BULLISH_PINBAR
+    flat = series_from_steps([1.0, -1.0] * 60)
+    assert evaluate(bullish_pin_after(flat), params(atr_filter=False)).reason is SignalReason.RSI_OUT_OF_ZONE
+
+
+def test_atr_filter_off_min_bars():
+    assert min_bars(params(atr_filter=False)) == 15
+    assert min_bars(params(atr_filter=False, atr_period=50)) == 15
+    assert min_bars(params(atr_period=50)) == 51

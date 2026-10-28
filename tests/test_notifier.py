@@ -50,10 +50,11 @@ def test_format_single_header_and_fields():
                                               "zzz": [1, 2], "d": {"a": 1}, "big": 6000.123}, "DEMO")
     lines = text.split("\n")
     assert lines[0] == "[DEMO] ПОЗИЦИЯ ОТКРЫТА · EURUSD BUY"
-    assert lines[1] == "volume: 0.07" and "sl: 1.0788" in lines and "rsi: 23.64" in lines
+    assert lines[1].startswith("время: ") and " сервер" in lines[1]
+    assert lines[2] == "volume: 0.07" and "sl: 1.0788" in lines and "rsi: 23.64" in lines
     assert "zzz: 1, 2" in lines and "d: a=1" in lines and "big: 6000.12" in lines
-    assert format_message("kill_switch", {"reason": "x"}, "LIVE").startswith("[LIVE] KILL-SWITCH\nreason: x")
-    assert format_message("unknown_evt", {"symbol": "SP500", "e": []}, "DEMO") == "[DEMO] UNKNOWN_EVT · SP500\ne: —"
+    assert format_message("kill_switch", {"reason": "x"}, "LIVE").startswith("[LIVE] KILL-SWITCH\nвремя: ") and "\nreason: x" in format_message("kill_switch", {"reason": "x"}, "LIVE")
+    assert format_message("unknown_evt", {"symbol": "SP500", "e": []}, "DEMO") .endswith("\ne: —")
 
 
 def test_all_spec_events_have_titles():
@@ -272,3 +273,19 @@ def test_telegram_test_network_error_hides_url(log, monkeypatch):
     assert run_telegram_test(_tg(log, t), "DEMO", out.append) == 1
     assert "ConnectionError" in out[0] and "попыток: 3" in out[0]
     assert "SECRETTOKEN" not in out[0] and "api.telegram.org" not in out[0]
+
+
+
+def test_journal_only_event_not_sent_to_telegram(log):
+    t = Transport()
+    n = make(log, t)
+    n.notify("bar_check", {"symbol": "EURUSD", "результат": "сигнала нет", "RSI(14)": "56.36"}, telegram=False)
+    n.notify("error", {"reason": "x"})
+    n.flush(3)
+    n.stop()
+    assert len(t.calls) == 1 and "ОШИБКА" in t.calls[0][1]["text"]
+    rec = [r for r in read(log.path) if r.get("event") == "bar_check"][0]
+    assert rec["telegram"] is False
+    lines = rec["text"].split("\n")
+    assert lines[0] == "[DEMO] ПРОВЕРКА СВЕЧИ · EURUSD" and lines[1].startswith("время: ")
+    assert lines[2:4] == ["результат: сигнала нет", "RSI(14): 56.36"]
