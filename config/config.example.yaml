@@ -36,7 +36,7 @@ risk:
   risk_usd_min: 10
   risk_usd_max: 20         # если min-лот даёт риск больше — ордер отклоняется (min_lot_risk)
   daily_loss_limit_usd: 40 # закрытые + плавающие, по дню сервера; и бюджет дня (худший случай)
-  max_open_positions: 2    # всего
+  max_open_positions: 3    # всего
   max_positions_per_symbol: 1
   max_trades_per_day: 6    # всего
   margin_buffer_pct: 20
@@ -51,7 +51,7 @@ kill_switch:               # глобальный
 correlation_groups:
   us_indices:
     symbols: [Nasdaq100, SP500, DJI]
-    max_positions: 1
+    max_positions: 3
   metals:
     symbols: [XAUUSD, XAGUSD]
     max_positions: 1

@@ -42,12 +42,12 @@ def test_example_config_has_all_exness_symbols_enabled(cfg):
     for n in ("Nasdaq100", "SP500", "DJI", "XAUUSD", "XAGUSD"):
         assert cfg.symbols[n].session.text == "01:00-24:00"
     groups = {g.name: (set(g.symbols), g.max_positions) for g in cfg.correlation_groups}
-    assert groups == {"us_indices": ({"Nasdaq100", "SP500", "DJI"}, 1), "metals": ({"XAUUSD", "XAGUSD"}, 1)}
+    assert groups == {"us_indices": ({"Nasdaq100", "SP500", "DJI"}, 3), "metals": ({"XAUUSD", "XAGUSD"}, 1)}
     assert (cfg.symbols["DJI"].sl_buffer_points, cfg.symbols["DJI"].max_spread_points,
             cfg.symbols["DJI"].deviation_points) == (30, 40, 20)
     assert (cfg.symbols["XAUUSD"].sl_buffer_points, cfg.symbols["XAUUSD"].max_spread_points) == (500, 700)
     assert cfg.runtime.pc_time_label == "Баку"
-    assert cfg.risk.max_open_positions == 2 and cfg.risk.max_trades_per_day == 6     # общие лимиты прежние
+    assert cfg.risk.max_open_positions == 3 and cfg.risk.max_trades_per_day == 6     # общие лимиты прежние
 
 
 def test_startup_checks_pass_with_exness_symbols(cfg):
@@ -147,6 +147,7 @@ def test_metals_group_limit(cfg):
 
 
 def test_us_indices_group_includes_sp500(cfg):
+    cfg = make_cfg(lambda r: r["correlation_groups"]["us_indices"].update(max_positions=1), exness=True)
     gw = exness_gw()
     gw.pos = [position("US500m", price_open=6000.0, sl=5990.0, tp=6050.0, volume=0.1)]
     d = run(cfg, gw, "DJI", buy_signal(symbol_low=44960.0, high=45010.0))
