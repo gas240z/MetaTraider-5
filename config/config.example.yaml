@@ -46,6 +46,8 @@ risk:
 kill_switch:               # глобальный
   connection_lost_sec: 60  # обрыв дольше — kill-switch, но ТОЛЬКО если есть открытые позиции бота
   max_consecutive_sl: 3
+  sl_cluster_enabled: true   # стопы одной группы (us_indices, metals) в окне = одно стоп-событие; false — как раньше
+  sl_cluster_window_min: 60  # окно, минут, между соседними стопами одной группы
   spread_multiplier: 3.0   # спред > 3× лимита при открытом рынке -> символ без новых входов до след. дня
 
 correlation_groups:

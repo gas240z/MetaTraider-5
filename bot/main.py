@@ -27,6 +27,7 @@ from typing import Callable, Dict, List, Optional
 from . import mt5const as C
 from . import timefmt
 from . import execution_log
+from . import sl_events
 from .config import TF_SECONDS, Config, load_config, load_env_file
 from .control import COMMANDS, control_path, read_command
 from .fsutil import atomic_write_json as fsutil_write_json
@@ -437,7 +438,8 @@ class Bot:
 
     def _process_closed_deals(self, now: int, offline: bool = False) -> List:
         deals = self.gw.deals(self._deal_window_start(now), self.cfg.runtime.magic)
-        closed = update_stop_streak(deals, self.state)
+        closed = (sl_events.update_stop_streak(deals, self.state, self.cfg, self.log, self.notifier.notify)
+                  if sl_events.enabled(self.cfg) else update_stop_streak(deals, self.state))
         if deals:
             newest = max(deals, key=lambda d: d.ticket)
             if newest.ticket >= self.state.global_.last_deal_ticket:

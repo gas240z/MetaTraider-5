@@ -42,6 +42,7 @@ class GlobalState:
     cursor_initialized: bool = False           # курсор сделок выставлен при первом запуске
     gmt_offset_min: Optional[int] = None       # последнее известное смещение сервера от GMT
     last_summary_day: Optional[str] = None     # за какой день уже отправлен дневной итог
+    sl_events: Optional[Dict[str, Any]] = None  # стоп-события по группам (bot/sl_events.py); None — не пишется
 
 
 @dataclass
@@ -99,7 +100,7 @@ class BotState:
     def to_dict(self) -> Dict[str, Any]:
         return {
             "version": self.version,
-            "global": asdict(self.global_),
+            "global": {k: v for k, v in asdict(self.global_).items() if k != "sl_events" or v is not None},
             "symbols": {k: asdict(v) for k, v in self.symbols.items()},
         }
 

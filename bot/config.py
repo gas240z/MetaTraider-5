@@ -101,6 +101,8 @@ class KillSwitchCfg:
     connection_lost_sec: float
     max_consecutive_sl: int
     spread_multiplier: float
+    sl_cluster_enabled: bool = False        # стопы одной группы в окне = одно стоп-событие (bot/sl_events.py)
+    sl_cluster_window_min: float = 60.0
 
 
 @dataclass(frozen=True)
@@ -285,11 +287,16 @@ def parse_config(raw: Mapping[str, Any]) -> Config:
     if risk.order_retries > 2:
         raise ConfigError("risk.order_retries: не более 2 по ТЗ")
 
-    ks = _section(raw, "kill_switch", ("connection_lost_sec", "max_consecutive_sl", "spread_multiplier"))
+    if isinstance(raw.get("kill_switch"), Mapping):   # необязательные параметры кластера стопов
+        raw = {**raw, "kill_switch": {"sl_cluster_enabled": False, "sl_cluster_window_min": 60, **raw["kill_switch"]}}
+    ks = _section(raw, "kill_switch", ("connection_lost_sec", "max_consecutive_sl", "spread_multiplier", "sl_cluster_enabled", "sl_cluster_window_min"))
+    if not isinstance(ks["sl_cluster_enabled"], bool): raise ConfigError("kill_switch.sl_cluster_enabled: ожидается true/false")
     kill = KillSwitchCfg(
         connection_lost_sec=_num(ks["connection_lost_sec"], "kill_switch.connection_lost_sec", gt=0),
         max_consecutive_sl=_num(ks["max_consecutive_sl"], "kill_switch.max_consecutive_sl", gt=0, integer=True),
         spread_multiplier=_num(ks["spread_multiplier"], "kill_switch.spread_multiplier", gt=1),
+        sl_cluster_enabled=ks["sl_cluster_enabled"],
+        sl_cluster_window_min=_num(ks["sl_cluster_window_min"], "kill_switch.sl_cluster_window_min", gt=0),
     )
 
     d = raw.get("defaults") or {}
