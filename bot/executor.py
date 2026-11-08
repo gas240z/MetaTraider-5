@@ -75,10 +75,20 @@ class KillSwitch:
         failures: List[str] = []
         closed: List[int] = []
         try:
-            positions = self.gw.positions(self.cfg.runtime.magic)
+            get = getattr(self.gw, "positions_or_unknown", None) or self.gw.positions
+            positions = get(self.cfg.runtime.magic)
         except Exception as e:  # нет связи
             positions = None
             failures.append(f"positions_get: {e}")
+        if positions is None and not failures:   # терминал не ответил: статус позиций неизвестен
+            ks.positions_closed = False
+            self.store.save(self.state)
+            if (now := time.monotonic()) - getattr(self, "_unknown_at", float("-inf")) >= self.cfg.runtime.alert_repeat_min * 60:
+                self._unknown_at = now          # лог и сообщение — не чаще alert_repeat_min
+                self.log.log("event", level="CRITICAL", event="kill_switch_positions_unknown")
+                self.notify("kill_switch_positions_unknown", {"reason": "статус позиций неизвестен, закрытие не подтверждено"},
+                            throttle_key="kill_switch:positions_unknown")
+            return False
         if positions is None:
             positions = []
         broker_to_cfg = {s.broker_symbol: s for s in self.cfg.symbols.values()}

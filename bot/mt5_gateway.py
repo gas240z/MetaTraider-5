@@ -26,6 +26,7 @@ class Gateway(Protocol):
     def closed_candles(self, broker_symbol: str, timeframe: str, count: int) -> List[Candle]: ...
     def closed_rates(self, broker_symbol: str, timeframe: str, count: int) -> List[Tuple[Candle, int]]: ...
     def positions(self, magic: int) -> List[PositionInfo]: ...
+    def positions_or_unknown(self, magic: int) -> Optional[List[PositionInfo]]: ...
     def deals(self, from_server_ts: int, magic: int) -> List[DealInfo]: ...
     def calc_profit(self, direction: Signal, broker_symbol: str, volume: float,
                     price_open: float, price_close: float) -> Optional[float]: ...
@@ -213,6 +214,14 @@ class MT5Gateway:  # pragma: no cover - требует Windows и термина
                 profit=float(p.profit), magic=int(p.magic), comment=str(p.comment), time=int(p.time),
             ))
         return out
+
+    def positions_or_unknown(self, magic: int) -> Optional[List[PositionInfo]]:  # kill-switch: None — неизвестно, [] — нет
+        ps = self.mt5.positions_get()
+        if ps is None:
+            return None
+        if not any(int(p.magic) == magic for p in ps):
+            return []
+        return self.positions(magic) or None   # повторный запрос пуст при живых позициях -> неизвестно
 
     def deals(self, from_server_ts: int, magic: int) -> List[DealInfo]:
         # Время сделок — время сервера. Берём окно с запасом и фильтруем по deal.time.
