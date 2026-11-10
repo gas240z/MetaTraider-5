@@ -147,12 +147,32 @@ td.wrap { white-space: normal; min-width: 220px; }
 .chart-rsi { height: 150px; }
 .rsi-label { margin: 6px 0 2px; }
 
-.events { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow-y: auto; }
-.events li { border-bottom: 1px solid var(--line); padding: 6px 2px; display: grid; grid-template-columns: 150px 74px 1fr; gap: 8px; }
 .sub { display: block; }
-.events .lvl { font-weight: 700; font-size: 11px; }
 .lvl.INFO { color: var(--accent); } .lvl.WARNING { color: var(--warn); } .lvl.ERROR, .lvl.CRITICAL { color: var(--bad); }
-.events pre { margin: 0; white-space: pre-wrap; font: 12px/1.4 var(--mono); color: var(--text); }
+
+/* журнал событий: одна строка на запись, подробности по клику */
+.journal-head { flex-wrap: wrap; }
+.journal-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.btn-sm { padding: 3px 9px; font-size: 12px; font-weight: 500; }
+.btn-link { background: none; border-color: transparent; color: var(--accent); }
+.journal-note { margin: -2px 0 6px; }
+.events { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow-y: auto; }
+.events .ev { border-bottom: 1px solid var(--line); }
+.events .ev:last-child { border-bottom: 0; }
+.ev-head { display: flex; align-items: center; gap: 10px; padding: 6px 4px; min-width: 0; }
+.ev-head.clickable { cursor: pointer; }
+.ev-head.clickable:hover { background: var(--panel-2); }
+.ev-check { margin: 0; flex: none; cursor: pointer; }
+.ev-time { flex: none; color: var(--muted); font-size: 12px; }
+.ev-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.ev-dot.INFO { background: var(--accent); } .ev-dot.WARNING { background: var(--warn); }
+.ev-dot.ERROR, .ev-dot.CRITICAL { background: var(--bad); }
+.ev-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ev-more { flex: none; font-size: 11px; }
+.ev-body { margin: 0 4px 8px 52px; padding: 6px 10px; border-left: 2px solid var(--line); white-space: pre-wrap;
+  font: 12px/1.45 var(--mono); color: var(--muted); }
+.ev-empty { padding: 10px 4px; }
+@media (max-width: 640px) { .journal-tools { margin-left: 0; } .ev-body { margin-left: 8px; } }
 
 .footer { padding: 4px 16px 18px; }
 

@@ -328,17 +328,111 @@ function renderDecisions(list) {
   fillTable("decisionsTable", rows, "решений пока не было", 5);
 }
 
+// ---------------------------------------------------------------- журнал событий
+// «Очистка» только скрывает записи в этом браузере (localStorage). Файл logs/bot.jsonl,
+// отчёты и сервер не меняются; «Вернуть скрытые» показывает всё снова.
+const JOURNAL_KEY = "mt_journal_hidden_v1";
+const journal = { clearedAt: "", hidden: new Set(), selected: new Set(), open: new Set(), last: [], all: [] };
+(function loadJournal() {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(JOURNAL_KEY) || "{}");
+    journal.clearedAt = typeof raw.clearedAt === "string" ? raw.clearedAt : "";
+    journal.hidden = new Set(Array.isArray(raw.hidden) ? raw.hidden.slice(-500) : []);
+  } catch (e) { /* без хранилища — скрытие действует до перезагрузки страницы */ }
+})();
+function saveJournal() {
+  try {
+    window.localStorage.setItem(JOURNAL_KEY, JSON.stringify(
+      { clearedAt: journal.clearedAt, hidden: [...journal.hidden].slice(-500) }));
+  } catch (e) { /* без хранилища — ок */ }
+}
+function evKey(e) { return `${e.ts}|${e.event}|${(e.text || "").slice(0, 80)}`; }
+function evVisible(e) {
+  return !(journal.clearedAt && e.ts && e.ts <= journal.clearedAt) && !journal.hidden.has(evKey(e));
+}
+function evSplit(e) {
+  const lines = String(e.text || e.event || "").split("\n");
+  const title = lines[0].replace(/^\[(DEMO|LIVE|BACKTEST)\]\s*/, "");
+  const body = lines.slice(1).filter((l) => !l.startsWith("время:")).join("\n");
+  return { title, body };
+}
+function evTime(e) {
+  if (e.server_time) {
+    const pc = e.pc_time ? `${e.pc_label || pcLabel()} ${e.pc_time.slice(11, 19)}` : "";
+    return el("span", { class: "ev-time mono", title: pc ? `сервер; ${pc}` : "время сервера" }, e.server_time.slice(11, 19));
+  }
+  return el("span", { class: "ev-time mono" }, e.ts ? new Date(e.ts).toLocaleTimeString("ru-RU", { hour12: false }) : "—");
+}
+function updateJournalTools() {
+  $("jHideSel").disabled = journal.selected.size === 0;
+  $("jHideSel").textContent = journal.selected.size ? `Убрать выбранные (${journal.selected.size})` : "Убрать выбранные";
+  const hiddenNow = journal.all.length - journal.last.length;
+  $("jRestore").hidden = !(journal.clearedAt || journal.hidden.size);
+  $("jRestore").textContent = hiddenNow > 0 ? `Вернуть скрытые (${hiddenNow})` : "Вернуть скрытые";
+  $("jClearAll").disabled = journal.last.length === 0;
+}
+
 function renderEvents(list) {
+  journal.all = list;
+  const shown = list.filter(evVisible);
+  journal.last = shown;
+  const keys = new Set(shown.map(evKey));
+  for (const k of [...journal.selected]) if (!keys.has(k)) journal.selected.delete(k);
   const ul = $("eventsList");
   ul.replaceChildren();
-  if (!list.length) { ul.append(el("li", { class: "muted" }, "событий нет")); return; }
-  for (const e of list) {
-    ul.append(el("li", null,
-      el("span", { class: "mono muted" }, recTime(e)),
-      el("span", { class: `lvl ${e.level}` }, e.level),
-      el("pre", null, e.text || e.event)));
+  if (!shown.length) {
+    ul.append(el("li", { class: "ev-empty muted" }, list.length ? "все записи скрыты" : "событий нет"));
+    updateJournalTools();
+    return;
   }
+  for (const e of shown) {
+    const k = evKey(e);
+    const { title, body } = evSplit(e);
+    const box = el("input", { type: "checkbox", class: "ev-check", "aria-label": "выбрать запись" });
+    box.checked = journal.selected.has(k);
+    box.addEventListener("change", () => {
+      if (box.checked) journal.selected.add(k); else journal.selected.delete(k);
+      updateJournalTools();
+    });
+    const head = el("div", { class: "ev-head" },
+      box, evTime(e), el("span", { class: `ev-dot ${e.level}`, title: e.level }),
+      el("span", { class: "ev-title" }, title),
+      body ? el("span", { class: "ev-more muted" }, journal.open.has(k) ? "▾" : "▸") : "");
+    const li = el("li", { class: `ev ${journal.open.has(k) ? "open" : ""}` }, head);
+    if (body) {
+      head.classList.add("clickable");
+      head.addEventListener("click", (ev) => {
+        if (ev.target === box) return;
+        if (journal.open.has(k)) journal.open.delete(k); else journal.open.add(k);
+        renderEvents(journal.all);
+      });
+      if (journal.open.has(k)) li.append(el("pre", { class: "ev-body" }, body));
+    }
+    ul.append(li);
+  }
+  updateJournalTools();
 }
+
+$("jHideSel").addEventListener("click", () => {
+  for (const k of journal.selected) journal.hidden.add(k);
+  journal.selected.clear();
+  saveJournal();
+  renderEvents(journal.all);
+});
+$("jClearAll").addEventListener("click", () => {
+  const newest = journal.all.reduce((m, e) => (e.ts && e.ts > m ? e.ts : m), journal.clearedAt || "");
+  journal.clearedAt = newest;
+  journal.hidden = new Set([...journal.hidden].filter((k) => k.split("|")[0] > newest));
+  journal.selected.clear();
+  saveJournal();
+  renderEvents(journal.all);
+});
+$("jRestore").addEventListener("click", () => {
+  journal.clearedAt = "";
+  journal.hidden.clear();
+  saveJournal();
+  renderEvents(journal.all);
+});
 
 $("levelFilter").addEventListener("change", (ev) => { ui.level = ev.target.value; refresh(); });
 

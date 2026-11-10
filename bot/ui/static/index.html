@@ -121,15 +121,21 @@
     </section>
 
     <section class="card area-events">
-      <div class="card-head">
+      <div class="card-head journal-head">
         <h2>Журнал событий</h2>
-        <select id="levelFilter" aria-label="Уровень">
-          <option value="">все уровни</option>
-          <option value="WARNING">WARNING и выше</option>
-          <option value="ERROR">ERROR и выше</option>
-          <option value="CRITICAL">только CRITICAL</option>
-        </select>
+        <div class="journal-tools">
+          <select id="levelFilter" aria-label="Уровень">
+            <option value="">все уровни</option>
+            <option value="WARNING">WARNING и выше</option>
+            <option value="ERROR">ERROR и выше</option>
+            <option value="CRITICAL">только CRITICAL</option>
+          </select>
+          <button id="jHideSel" class="btn btn-sm" type="button" disabled>Убрать выбранные</button>
+          <button id="jClearAll" class="btn btn-sm" type="button">Очистить всё</button>
+          <button id="jRestore" class="btn btn-sm btn-link" type="button" hidden>Вернуть скрытые</button>
+        </div>
       </div>
+      <p class="journal-note muted small">Очистка скрывает записи только на этом экране. Файл журнала и отчёты не меняются.</p>
       <ul id="eventsList" class="events"></ul>
     </section>
   </main>
