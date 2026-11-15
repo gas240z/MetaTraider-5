@@ -23,6 +23,7 @@ const ui = {
   quotes: {},        // прошлые bid/ask и направление последнего изменения — для подсветки
   closedTime: {},    // время последней закрытой свечи на графике
   forming: {},       // текущая незакрытая свеча по символу
+  tf: {},            // таймфрейм символа — для подписи свечи в журнале отрезком
 };
 
 // ---------------------------------------------------------------- helpers
@@ -238,6 +239,7 @@ function renderSymbols(list) {
   const rows = list.map((s) => {
     const q = s.quote || {};
     if (s.forming) ui.forming[s.symbol] = s.forming; else delete ui.forming[s.symbol];
+    ui.tf[s.symbol] = s.timeframe;
     const sig = s.last_signal;
     const risk = s.last_risk;
     let riskCell = "—";
@@ -350,10 +352,22 @@ function evKey(e) { return `${e.ts}|${e.event}|${(e.text || "").slice(0, 80)}`; 
 function evVisible(e) {
   return !(journal.clearedAt && e.ts && e.ts <= journal.clearedAt) && !journal.hidden.has(evKey(e));
 }
+// «свеча: … 08:00 сервер (Баку 12:00)» -> «08:00–09:00 сервер (Баку 12:00–13:00)»: бот подписывает свечу временем открытия
+const TF_MIN = { M1: 1, M5: 5, M15: 15, M30: 30, H1: 60, H4: 240 };
+function addMin(hhmm, m) {
+  const t = (Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5)) + m) % 1440;
+  return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
+}
+function barSpan(line, sym) {
+  const m = TF_MIN[ui.tf[sym]];
+  return m ? line.replace(/^(свеча: \S+ )(\d\d:\d\d)( сервер \(\S+ )(\d\d:\d\d)\)/,
+    (_, a, s, b, p) => `${a}${s}–${addMin(s, m)}${b}${p}–${addMin(p, m)})`) : line;
+}
 function evSplit(e) {
   const lines = String(e.text || e.event || "").split("\n");
   const title = lines[0].replace(/^\[(DEMO|LIVE|BACKTEST)\]\s*/, "");
-  const body = lines.slice(1).filter((l) => !l.startsWith("время:")).join("\n");
+  const sym = e.event === "bar_check" ? title.split(" · ")[1] : null;
+  const body = lines.slice(1).filter((l) => !l.startsWith("время:")).map((l) => (sym ? barSpan(l, sym) : l)).join("\n");
   return { title, body };
 }
 function evTime(e) {
@@ -494,8 +508,6 @@ function initCharts() {
   });
   const rsi = rsiChart.addLineSeries({ color: "#4c9aff", lineWidth: 2, priceLineVisible: false });
   rsi.applyOptions({ autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) });
-  const zone = (v, color) => rsi.createPriceLine({ price: v, color, lineWidth: 1, lineStyle: LC.LineStyle.Dashed, axisLabelVisible: false, title: String(v) });
-  zone(20, "#3fb950"); zone(30, "#3fb950"); zone(70, "#f85149"); zone(80, "#f85149");
 
   // синхронизация шкалы времени двух панелей
   let syncing = false;
@@ -528,6 +540,17 @@ $("chartSymbol").addEventListener("change", (ev) => {
   loadCandles(ui.selected);
 });
 
+// Пунктир и подпись зон RSI — из настроек бота (файл свечей), края шкалы 0 и 100 не рисуются
+function drawZones(z) {
+  if (!z || !z.buy || !z.sell || ui.zonesKey === JSON.stringify(z)) return;
+  ui.zonesKey = JSON.stringify(z);
+  for (const l of ui.zoneLines || []) ui.charts.rsi.removePriceLine(l);
+  ui.zoneLines = [...z.buy.map((v) => [v, "#3fb950"]), ...z.sell.map((v) => [v, "#f85149"])].filter(([v]) => v > 0 && v < 100)
+    .map(([v, color]) => ui.charts.rsi.createPriceLine({ price: v, color, lineWidth: 1, lineStyle: window.LightweightCharts.LineStyle.Dashed, axisLabelVisible: false, title: String(v) }));
+  const zt = ([lo, hi], side) => (lo <= 0 ? `${side} при RSI ≤ ${hi}` : hi >= 100 ? `${side} при RSI ≥ ${lo}` : `${side} ${lo}–${hi}`);
+  $("rsiLabel").textContent = `RSI(14) · ${zt(z.buy, "BUY")} · ${zt(z.sell, "SELL")}`;
+}
+
 async function loadCandles(sym) {
   if (!ui.charts) ui.charts = initCharts();
   if (!ui.charts || !sym) return;
@@ -539,6 +562,7 @@ async function loadCandles(sym) {
       ? { time: m.time, position: "belowBar", color: "#3fb950", shape: "arrowUp", text: `BUY ${m.rsi ?? ""}` }
       : { time: m.time, position: "aboveBar", color: "#f85149", shape: "arrowDown", text: `SELL ${m.rsi ?? ""}` }));
     ui.charts.rsi.setData(d.rsi);
+    drawZones(d.zones);
     ui.loadedBar[sym] = d.last_bar_time;
     ui.closedTime[sym] = d.last_bar_time;
     drawForming();
