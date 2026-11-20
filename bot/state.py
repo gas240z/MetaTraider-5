@@ -43,6 +43,7 @@ class GlobalState:
     gmt_offset_min: Optional[int] = None       # последнее известное смещение сервера от GMT
     last_summary_day: Optional[str] = None     # за какой день уже отправлен дневной итог
     sl_events: Optional[Dict[str, Any]] = None  # стоп-события по группам (bot/sl_events.py); None — не пишется
+    last_sl: Optional[Dict[str, int]] = None     # время последнего SL по символу (bot/reentry.py); None — не пишется
 
 
 @dataclass
@@ -100,7 +101,8 @@ class BotState:
     def to_dict(self) -> Dict[str, Any]:
         return {
             "version": self.version,
-            "global": {k: v for k, v in asdict(self.global_).items() if k != "sl_events" or v is not None},
+            "global": {k: v for k, v in asdict(self.global_).items()
+                       if k not in ("sl_events", "last_sl") or v is not None},
             "symbols": {k: asdict(v) for k, v in self.symbols.items()},
         }
 

@@ -326,6 +326,7 @@ REASON_TEXT = {
     "spread": "спред выше лимита", "spread_blocked": "символ в спред-блоке",
     "max_positions": "лимит позиций", "max_symbol_positions": "лимит позиций по символу",
     "correlation_group": "лимит группы", "max_trades_day": "лимит сделок за день",
+    "reentry_cooldown": "пауза после стопа",
     "max_symbol_trades_day": "лимит сделок по символу", "daily_loss": "дневной убыток",
     "daily_budget": "бюджет дня", "min_lot_risk": "min_lot_risk (min лот дороже предела)",
     "sizing": "расчёт лота", "price_beyond_sl": "цена уже за SL", "stops": "стопы (stops_level)",

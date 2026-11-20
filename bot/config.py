@@ -94,6 +94,7 @@ class RiskCfg:
     margin_buffer_pct: float
     tick_max_age_sec: float
     order_retries: int
+    reentry_cooldown_hours: float = 0.0   # пауза после SL по символу (bot/reentry.py); 0 — выкл.
 
 
 @dataclass(frozen=True)
@@ -268,9 +269,11 @@ def parse_config(raw: Mapping[str, Any]) -> Config:
     if strategy.rsi_buy_zone[1] >= strategy.rsi_sell_zone[0]:
         raise ConfigError("strategy: зоны RSI пересекаются")
 
+    if isinstance(raw.get("risk"), Mapping):   # необязательный параметр: нет — пауза после стопа выключена
+        raw = {**raw, "risk": {"reentry_cooldown_hours": 0, **raw["risk"]}}
     k = _section(raw, "risk", ("risk_usd", "risk_usd_min", "risk_usd_max", "daily_loss_limit_usd",
                                "max_open_positions", "max_positions_per_symbol", "max_trades_per_day",
-                               "margin_buffer_pct", "tick_max_age_sec", "order_retries"))
+                               "margin_buffer_pct", "tick_max_age_sec", "order_retries", "reentry_cooldown_hours"))
     risk = RiskCfg(
         risk_usd=_num(k["risk_usd"], "risk.risk_usd", gt=0),
         risk_usd_min=_num(k["risk_usd_min"], "risk.risk_usd_min", gt=0),
@@ -282,6 +285,7 @@ def parse_config(raw: Mapping[str, Any]) -> Config:
         margin_buffer_pct=_num(k["margin_buffer_pct"], "risk.margin_buffer_pct", ge=0),
         tick_max_age_sec=_num(k["tick_max_age_sec"], "risk.tick_max_age_sec", gt=0),
         order_retries=_num(k["order_retries"], "risk.order_retries", ge=0, integer=True),
+        reentry_cooldown_hours=_num(k["reentry_cooldown_hours"], "risk.reentry_cooldown_hours", ge=0),
     )
     if not (risk.risk_usd_min <= risk.risk_usd <= risk.risk_usd_max):
         raise ConfigError("risk.risk_usd: должно быть в [risk_usd_min, risk_usd_max]")

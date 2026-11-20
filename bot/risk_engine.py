@@ -32,6 +32,7 @@ from .config import TF_SECONDS, Config, SymbolCfg
 from .mt5_gateway import Gateway, minute_of_day, server_day, server_day_start
 from .sizing import loss_per_lot, size_position
 from .state import BotState
+from . import reentry
 from .types import (CheckResult, DealInfo, MarketSnapshot, OrderPlan, PositionInfo, RiskDecision,
                     Signal, SignalResult, SizingResult, SymbolSpec, tick_server_now)
 
@@ -272,6 +273,9 @@ def _limits(sig, snap, state, cfg, sc, broker, ctx, actions, key, allow_key):
     if trades_sym >= sc.max_trades_per_day:
         return CheckResult("limits", False, f"сделок по символу за день {trades_sym} >= {sc.max_trades_per_day}",
                            vals, code="max_symbol_trades_day")
+    cooldown = reentry.blocked(state, cfg, snap.symbol, snap.server_now)   # пауза после стопа по символу
+    if cooldown is not None:
+        return CheckResult("limits", False, cooldown, vals, code="reentry_cooldown")
     return CheckResult("limits", True, values=vals)
 
 

@@ -29,6 +29,7 @@ from . import timefmt
 from . import execution_log
 from . import sl_events
 from . import chart_image
+from . import reentry
 from .config import TF_SECONDS, Config, load_config, load_env_file
 from .control import COMMANDS, control_path, read_command
 from .fsutil import atomic_write_json as fsutil_write_json
@@ -442,6 +443,7 @@ class Bot:
         deals = self.gw.deals(self._deal_window_start(now), self.cfg.runtime.magic)
         closed = (sl_events.update_stop_streak(deals, self.state, self.cfg, self.log, self.notifier.notify)
                   if sl_events.enabled(self.cfg) else update_stop_streak(deals, self.state))
+        reentry.record(closed, self.state, self.cfg, self.broker_to_name)   # пауза после стопа; выкл. — ничего
         if deals:
             newest = max(deals, key=lambda d: d.ticket)
             if newest.ticket >= self.state.global_.last_deal_ticket:
