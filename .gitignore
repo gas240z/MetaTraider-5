@@ -20,3 +20,4 @@ candles/
 metatraider_backup_*/
 config/config.yaml
 config/*.bak*
+dist/

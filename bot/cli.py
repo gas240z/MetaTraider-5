@@ -6,7 +6,8 @@
   python -m bot.cli report --days 7          — отчёт по логам: свечи, сигналы, отказы по причинам,
                                                сделки, результат, блокировки по спреду.
   python -m bot.cli unlock --confirm         — снять блокировку kill-switch (бот должен быть остановлен).
-  python -m bot.cli telegram-test            — отправить тестовое сообщение через notifier бота.
+  python -m bot.cli telegram-test            — отправить тестовое сообщение через notifier бота
+                                               и тестовую картинку-график (тем же кодом, что у бота).
 """
 from __future__ import annotations
 
@@ -492,7 +493,8 @@ def run_unlock(cfg: Config, confirm: bool, out: Out = print, log: Optional[JsonL
 # telegram-test
 # ======================================================================
 
-def run_telegram_test(notifier, mode: str, out: Out = print) -> int:
+def run_telegram_test(notifier, mode: str, out: Out = print,
+                      chart: Optional[Callable[[], tuple]] = None) -> int:
     from .notifier import format_message
     text = format_message("telegram_test", {
         "mode": mode, "time_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
@@ -500,9 +502,13 @@ def run_telegram_test(notifier, mode: str, out: Out = print) -> int:
     ok, err = notifier.send_now(text)
     if ok:
         out("Telegram: доставлено.")
-        return 0
-    out(f"Telegram: НЕ доставлено — {err}")
-    return 1
+    else:
+        out(f"Telegram: НЕ доставлено — {err}")
+    if chart is not None:   # тестовая картинка-график (bot/telegram_chart_test.py)
+        c_ok, c_err = chart()
+        out("Картинка-график: доставлено." if c_ok else f"Картинка-график: НЕ доставлено — {c_err}")
+        ok = ok and c_ok
+    return 0 if ok else 1
 
 
 # ======================================================================
@@ -526,7 +532,7 @@ def main(argv: Optional[List[str]] = None) -> int:  # pragma: no cover - нуж�
     p_rep = sub.add_parser("report", help="отчёт по логам за N дней")
     p_rep.add_argument("--config", default="config/config.yaml")
     p_rep.add_argument("--days", type=int, default=7)
-    p_tg = sub.add_parser("telegram-test", help="тестовое сообщение в Telegram")
+    p_tg = sub.add_parser("telegram-test", help="тестовое сообщение и картинка-график в Telegram")
     p_tg.add_argument("--config", default="config/config.yaml")
     args = ap.parse_args(argv)
     load_env_file(".env")
@@ -537,7 +543,9 @@ def main(argv: Optional[List[str]] = None) -> int:  # pragma: no cover - нуж�
 
     if args.cmd == "telegram-test":
         from .notifier import TelegramNotifier
-        return run_telegram_test(TelegramNotifier(JsonLogger(cfg.runtime.log_file), cfg.mode), cfg.mode)
+        from .telegram_chart_test import send_test_chart
+        return run_telegram_test(TelegramNotifier(JsonLogger(cfg.runtime.log_file), cfg.mode), cfg.mode,
+                                 chart=lambda: send_test_chart(cfg))
 
     if args.cmd == "unlock":
         from .notifier import TelegramNotifier
