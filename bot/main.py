@@ -28,6 +28,7 @@ from . import mt5const as C
 from . import timefmt
 from . import execution_log
 from . import sl_events
+from . import chart_image
 from .config import TF_SECONDS, Config, load_config, load_env_file
 from .control import COMMANDS, control_path, read_command
 from .fsutil import atomic_write_json as fsutil_write_json
@@ -149,6 +150,7 @@ class Bot:
         notify = notifier.notify
         self.kill = KillSwitch(gw, cfg, store, self.state, log, notify)
         self.executor = Executor(gw, cfg, store, self.state, log, self.kill, notify, sleep=executor_sleep)
+        self.charts = chart_image.ChartNotifier.from_config(cfg, log)   # картинки в Telegram; выкл. — пустышка
         self.watchdog = ConnectionWatchdog(cfg.kill_switch.connection_lost_sec, clock=clock)
         self.broker_to_name = {s.broker_symbol: n for n, s in cfg.symbols.items()}
         self.stop_requested = False
@@ -464,6 +466,7 @@ class Bot:
                 if offline:
                     payload["note"] = "закрыта, пока бот не работал"
                 self.notifier.notify("trade_closed", payload)
+                self.charts.closed(name, d, reason, offline)
         if closed or deals:
             self.store.save(self.state)
         if stop_streak_exceeded(self.state, self.cfg):
@@ -553,6 +556,7 @@ class Bot:
             self._symbol_issue(name, view["issue"])
             return
         last = candles[-1]
+        self.charts.remember(name, candles, snap.spec.digits)
         params = cfg.signal_params(name, snap.spec.point)
         if self._view_bar.get(name) != last.time:
             self._update_view_bar(name, candles, params)
@@ -601,6 +605,7 @@ class Bot:
             self.notifier.notify("order_rejected", {"symbol": name, "direction": sig.signal.value,
                                                     "check": decision.failed_check, "code": decision.reason_code,
                                                     "reason": decision.reason}, throttle_key=throttle)
+            self.charts.signal(name, sig, decision, None)
             self.store.save(self.state)
             return
 
@@ -620,6 +625,7 @@ class Bot:
             execution_log.record_execution(self.log, cfg, sig, res, snap)
         except Exception as e:  # запись качества исполнения не влияет на торговлю
             execution_log.log_failure(self.log, e)
+        self.charts.signal(name, sig, decision, res)
 
     # ------------------------------------------------------------ dashboard data
     def _update_view_bar(self, name: str, candles, params) -> None:

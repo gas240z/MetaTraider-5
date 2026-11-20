@@ -137,6 +137,7 @@ class Config:
     kill_switch: KillSwitchCfg
     correlation_groups: Tuple[CorrelationGroup, ...]
     symbols: Dict[str, SymbolCfg]
+    telegram_charts_enabled: bool = False   # картинки-графики в Telegram (bot/chart_image.py)
 
     def enabled_symbols(self) -> Dict[str, SymbolCfg]:
         return {k: v for k, v in self.symbols.items() if v.enabled}
@@ -198,7 +199,7 @@ def _zone(v: Any, name: str) -> Tuple[float, float]:
 # ---------------------------------------------------------------- main loader
 
 _TOP = ("mode", "live_enabled", "account_currency", "runtime", "strategy", "risk",
-        "kill_switch", "correlation_groups", "defaults", "symbols")
+        "kill_switch", "correlation_groups", "defaults", "symbols", "telegram_charts_enabled")
 _SYMBOL_KEYS = ("broker_symbol", "enabled", "timeframe", "session", "atr_mult",
                 "max_trades_per_day", "sl_buffer_points", "max_spread_points", "deviation_points")
 _SYMBOL_REQUIRED = ("broker_symbol", "sl_buffer_points", "max_spread_points", "deviation_points")
@@ -368,7 +369,9 @@ def parse_config(raw: Mapping[str, Any]) -> Config:
             _num(gg["max_positions"], f"correlation_groups.{gname}.max_positions", gt=0, integer=True),
         ))
 
-    return Config(mode, live_enabled, currency, runtime, strategy, risk, kill, tuple(groups), symbols)
+    charts = raw.get("telegram_charts_enabled", False)   # нет параметра — функция выключена
+    if not isinstance(charts, bool): raise ConfigError("telegram_charts_enabled: ожидается true/false")
+    return Config(mode, live_enabled, currency, runtime, strategy, risk, kill, tuple(groups), symbols, charts)
 
 
 def load_config(path: str) -> Config:

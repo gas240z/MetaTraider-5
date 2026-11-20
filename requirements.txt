@@ -3,6 +3,7 @@
 MetaTrader5>=5.0.45; platform_system == "Windows"
 PyYAML>=6.0
 requests>=2.31
+matplotlib>=3.7       # картинки-графики в Telegram (bot/chart_image.py)
 # модуль 4 (UI)
 fastapi>=0.110
 uvicorn>=0.29

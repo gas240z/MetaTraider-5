@@ -7,6 +7,7 @@
 mode: DEMO                 # BACKTEST | DEMO | LIVE
 live_enabled: false        # LIVE работает только при mode: LIVE И live_enabled: true
 account_currency: USD      # бот не стартует, если валюта счёта другая
+telegram_charts_enabled: true  # картинка-график в Telegram на сигнал и закрытие сделки (нет параметра — выкл.)
 
 runtime:
   magic: 20261019
